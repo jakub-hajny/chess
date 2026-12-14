@@ -9,7 +9,7 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
   "vars": {
     // Comma-separated sites that may open games. Local dev (localhost) and
-    // this project's Vercel addresses (4chess-*.vercel.app) are always allowed.
+    // this project's Vercel addresses (chess-*, 4chess-*, 4-chess-*.vercel.app) are always allowed.
     "ALLOWED_ORIGINS": "https://chess.jakubhajny.cz"
   },
   "observability": { "enabled": true }

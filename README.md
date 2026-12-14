@@ -60,7 +60,7 @@ The code is at https://github.com/jakub-hajny/chess (`origin`, branch `main`).
 
    The first deploy asks you to pick a `workers.dev` subdomain. At the end it prints the server's address, such as `https://crossboard.<your-subdomain>.workers.dev`. Opening that address should show "Crossboard game server is running."
 
-To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc` and deploy again. Local development and this project's `4chess-*.vercel.app` addresses on Vercel are always allowed.
+To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc` and deploy again. Local development and this project's Vercel addresses (`chess-*`, `4chess-*` or `4-chess-*.vercel.app`) are always allowed.
 
 ### 3. Page on Vercel
 
