@@ -60,15 +60,12 @@ The code is at https://github.com/jakub-hajny/chess (`origin`, branch `main`).
 
    The first deploy asks you to pick a `workers.dev` subdomain. At the end it prints the server's address, such as `https://crossboard.<your-subdomain>.workers.dev`. Opening that address should show "Crossboard game server is running."
 
-To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc` and deploy again. Local development and this project's `chess-*.vercel.app` preview addresses are always allowed.
+To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc` and deploy again. Local development and this project's `4chess-*.vercel.app` addresses on Vercel are always allowed.
 
 ### 3. Page on Vercel
 
 1. In Vercel, go to **Add New → Project** and import `jakub-hajny/chess`. Vercel detects the Vite preset; keep its defaults.
-2. Before deploying, add an environment variable:
-   `VITE_SERVER_URL` = `wss://crossboard.<your-subdomain>.workers.dev`
-   (Use the address from step 2, with `wss://` in place of `https://`.)
-3. Deploy.
+2. Deploy. The page uses the live server, `wss://crossboard.jakubhajny.workers.dev`, by default. To point it at a different server, set the environment variable `VITE_SERVER_URL` in Vercel and redeploy.
 
 ### 4. chess.jakubhajny.cz
 

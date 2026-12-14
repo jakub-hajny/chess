@@ -2,8 +2,15 @@ import { create } from 'zustand'
 import type { Color, Mode } from '../engine/index.ts'
 import type { ClientMsg, RoomView, ServerMsg } from '../protocol.ts'
 
-/** The game server. In development it's `wrangler dev` on port 8787 of this host. */
-const SERVER = ((import.meta.env.VITE_SERVER_URL as string | undefined) || `ws://${location.hostname}:8787`).replace(/\/$/, '')
+/**
+ * The game server: VITE_SERVER_URL if set, `wrangler dev` on port 8787 when the
+ * page runs locally, and otherwise the live server on Cloudflare.
+ */
+const LOCAL = /^(.+\.)?localhost$|^127\.0\.0\.1$/.test(location.hostname)
+const SERVER = (
+  (import.meta.env.VITE_SERVER_URL as string | undefined) ||
+  (LOCAL ? `ws://${location.hostname}:8787` : 'wss://crossboard.jakubhajny.workers.dev')
+).replace(/\/$/, '')
 const HTTP = SERVER.replace(/^ws/, 'http')
 
 type Conn = 'connecting' | 'open' | 'retrying' | 'missing'

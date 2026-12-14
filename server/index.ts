@@ -21,7 +21,7 @@ function allowed(origin: string | null, env: Env): boolean {
   if (!origin) return true
   if (env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).includes(origin)) return true
   if (/^http:\/\/([a-z0-9-]+\.)?(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true
-  return /^https:\/\/chess(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)
+  return /^https:\/\/4chess(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)
 }
 
 function withCors(res: Response, origin: string | null): Response {
