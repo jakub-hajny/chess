@@ -1,0 +1,129 @@
+import { create } from 'zustand'
+import type { Color, Mode } from '../engine/index.ts'
+import type { ClientMsg, RoomView, ServerMsg } from '../protocol.ts'
+
+/** The game server. In development it's `wrangler dev` on port 8787 of this host. */
+const SERVER = ((import.meta.env.VITE_SERVER_URL as string | undefined) || `ws://${location.hostname}:8787`).replace(/\/$/, '')
+const HTTP = SERVER.replace(/^ws/, 'http')
+
+type Conn = 'connecting' | 'open' | 'retrying' | 'missing'
+
+interface RoomStore {
+  code: string | null
+  conn: Conn
+  room: RoomView | null
+  seat: Color | null
+  /** Server clock minus ours, for countdowns. */
+  skew: number
+  error: string | null
+  name: string
+}
+
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem('crossboard:' + k)
+    } catch {
+      return null
+    }
+  },
+  set: (k: string, v: string | null) => {
+    try {
+      if (v === null) localStorage.removeItem('crossboard:' + k)
+      else localStorage.setItem('crossboard:' + k, v)
+    } catch {
+      // Private mode: the seat just won't survive a refresh.
+    }
+  },
+}
+
+export const useRoom = create<RoomStore>(() => ({
+  code: null, conn: 'connecting', room: null, seat: null, skew: 0, error: null, name: store.get('name') ?? '',
+}))
+
+export function setName(name: string) {
+  useRoom.setState({ name })
+  store.set('name', name.trim() || null)
+}
+
+export async function createRoom(mode: Mode): Promise<string> {
+  const res = await fetch(`${HTTP}/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) })
+  if (!res.ok) throw new Error(await res.text())
+  return ((await res.json()) as { code: string }).code
+}
+
+let ws: WebSocket | null = null
+let retries = 0
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let errorTimer: ReturnType<typeof setTimeout> | undefined
+
+export function showError(msg: string) {
+  clearTimeout(errorTimer)
+  useRoom.setState({ error: msg })
+  errorTimer = setTimeout(() => useRoom.setState({ error: null }), 4000)
+}
+
+export function send(msg: ClientMsg) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
+  else showError('Reconnecting… try again in a moment.')
+}
+
+function open(code: string) {
+  const sock = new WebSocket(`${SERVER}/rooms/${code}/ws`)
+  ws = sock
+  let heard = false
+  sock.onopen = () => {
+    retries = 0
+    sock.send(JSON.stringify({ t: 'hello', token: store.get('seat:' + code) ?? undefined } satisfies ClientMsg))
+  }
+  sock.onmessage = e => {
+    const m = JSON.parse(e.data as string) as ServerMsg
+    if (m.t === 'state') {
+      heard = true
+      useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now() })
+    } else if (m.t === 'you') {
+      store.set('seat:' + code, m.token)
+      useRoom.setState({ seat: m.seat })
+    } else if (m.t === 'error') {
+      showError(m.msg)
+    }
+  }
+  sock.onclose = async () => {
+    if (ws !== sock) return
+    ws = null
+    if (!heard) {
+      // Never got in: find out whether the room exists at all.
+      const res = await fetch(`${HTTP}/rooms/${code}`).catch(() => null)
+      if (res?.status === 404) {
+        useRoom.setState({ conn: 'missing' })
+        return
+      }
+    }
+    useRoom.setState({ conn: 'retrying' })
+    retryTimer = setTimeout(() => open(code), Math.min(8000, 500 * 2 ** retries++))
+  }
+}
+
+export function connect(code: string) {
+  disconnect()
+  retries = 0
+  useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null })
+  open(code)
+}
+
+export function disconnect() {
+  clearTimeout(retryTimer)
+  const sock = ws
+  ws = null
+  sock?.close()
+}
+
+// Phones drop sockets in the background: reconnect as soon as the page is back.
+document.addEventListener('visibilitychange', () => {
+  const { code, conn } = useRoom.getState()
+  if (document.visibilityState === 'visible' && code && conn === 'retrying') {
+    clearTimeout(retryTimer)
+    retries = 0
+    open(code)
+  }
+})

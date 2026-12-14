@@ -1,0 +1,285 @@
+import { DurableObject } from 'cloudflare:workers'
+import {
+  type Color, type GameState, type Mode, PROMOS, RuleError, SQUARES,
+  agreeEnd, applyMove, claimEnd, newGame, removePlayer, resign,
+} from '../src/engine/index.ts'
+import { AWAY_LIMIT_MS, type ClientMsg, NAME_MAX, type RoomView, type ServerMsg } from '../src/protocol.ts'
+import type { Env } from './index.ts'
+
+interface Seat {
+  name: string
+  token: string
+  awaySince: number | null
+}
+
+interface Room {
+  code: string
+  mode: Mode
+  phase: 'lobby' | 'playing'
+  seats: (Seat | null)[]
+  game: GameState | null
+  turnSince: number | null
+  touched: number
+}
+
+interface Tag {
+  seat: Color | null
+}
+
+const IDLE_MS = 7 * 24 * 3600 * 1000
+const MAX_MSG = 2048
+
+const isColor = (v: unknown): v is Color => v === 0 || v === 1 || v === 2 || v === 3
+const isSquareIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SQUARES
+
+class Refused extends Error {}
+
+/** One game room: its seats, its game, and everyone connected to it. */
+export class GameRoom extends DurableObject<Env> {
+  room: Room | null = null
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    ctx.blockConcurrencyWhile(async () => {
+      this.room = (await ctx.storage.get<Room>('room')) ?? null
+    })
+  }
+
+  /** Called once when the room is created. False if the code is already taken. */
+  async init(code: string, mode: Mode): Promise<boolean> {
+    if (this.room) return false
+    this.room = { code, mode, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now() }
+    await this.save()
+    return true
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (!this.room) return new Response('Room not found', { status: 404 })
+    // A plain request just asks whether the room exists.
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('ok')
+    const [client, server] = Object.values(new WebSocketPair())
+    this.ctx.acceptWebSocket(server)
+    server.serializeAttachment({ seat: null } satisfies Tag)
+    this.send(server, { t: 'state', room: this.view() })
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
+    if (!this.room) return
+    if (typeof data !== 'string' || data.length > MAX_MSG) return
+    let msg: ClientMsg
+    try {
+      msg = JSON.parse(data)
+    } catch {
+      return
+    }
+    try {
+      await this.handle(ws, msg)
+    } catch (e) {
+      if (e instanceof RuleError || e instanceof Refused) this.send(ws, { t: 'error', msg: e.message })
+      else throw e
+    }
+  }
+
+  async webSocketClose(ws: WebSocket) {
+    await this.dropped(ws)
+    try {
+      ws.close(1000, 'bye')
+    } catch {
+      // Already closed.
+    }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    await this.dropped(ws)
+  }
+
+  async alarm() {
+    if (!this.room) return
+    if (Date.now() - this.room.touched < IDLE_MS) {
+      await this.ctx.storage.setAlarm(this.room.touched + IDLE_MS)
+      return
+    }
+    for (const ws of this.ctx.getWebSockets()) ws.close(4000, 'Room expired')
+    await this.ctx.storage.deleteAll()
+    this.room = null
+  }
+
+  // --- helpers ---
+
+  private tag(ws: WebSocket): Tag {
+    return (ws.deserializeAttachment() as Tag | null) ?? { seat: null }
+  }
+
+  private sockets(except?: WebSocket): WebSocket[] {
+    return this.ctx.getWebSockets().filter(ws => ws !== except && ws.readyState === WebSocket.OPEN)
+  }
+
+  private online(seat: number, except?: WebSocket): boolean {
+    return this.sockets(except).some(ws => this.tag(ws).seat === seat)
+  }
+
+  private view(except?: WebSocket): RoomView {
+    const r = this.room!
+    const open = this.sockets(except)
+    return {
+      code: r.code,
+      mode: r.mode,
+      phase: r.phase,
+      seats: r.seats.map((s, i) => (s ? { name: s.name, online: this.online(i, except), awaySince: s.awaySince } : null)),
+      game: r.game,
+      turnSince: r.turnSince,
+      now: Date.now(),
+      watchers: open.filter(ws => this.tag(ws).seat === null).length,
+    }
+  }
+
+  private send(ws: WebSocket, msg: ServerMsg) {
+    try {
+      ws.send(JSON.stringify(msg))
+    } catch {
+      // The socket is going away; its close handler tidies up.
+    }
+  }
+
+  private broadcast(except?: WebSocket) {
+    const msg: ServerMsg = { t: 'state', room: this.view(except) }
+    for (const ws of this.sockets(except)) this.send(ws, msg)
+  }
+
+  private async save() {
+    const r = this.room!
+    r.touched = Date.now()
+    await this.ctx.storage.put('room', r)
+    await this.ctx.storage.setAlarm(r.touched + IDLE_MS)
+  }
+
+  private async dropped(ws: WebSocket) {
+    const r = this.room
+    if (!r) return
+    const { seat } = this.tag(ws)
+    if (seat !== null && r.seats[seat] && !this.online(seat, ws)) {
+      r.seats[seat]!.awaySince = Date.now()
+      await this.save()
+    }
+    this.broadcast(ws)
+  }
+
+  private seated(ws: WebSocket): Color {
+    const { seat } = this.tag(ws)
+    if (seat === null || !this.room!.seats[seat]) throw new Refused('Take a seat first.')
+    return seat
+  }
+
+  private playing(): GameState {
+    const r = this.room!
+    if (r.phase !== 'playing' || !r.game) throw new Refused('The game has not started.')
+    return r.game
+  }
+
+  private setGame(g: GameState) {
+    const r = this.room!
+    if (!r.game || g.turn !== r.game.turn || g.history.length !== r.game.history.length) r.turnSince = Date.now()
+    r.game = g
+  }
+
+  private async handle(ws: WebSocket, msg: ClientMsg) {
+    const r = this.room!
+    switch (msg.t) {
+      case 'hello': {
+        const seat = typeof msg.token === 'string' ? r.seats.findIndex(s => s?.token === msg.token) : -1
+        if (seat >= 0) {
+          ws.serializeAttachment({ seat: seat as Color } satisfies Tag)
+          r.seats[seat]!.awaySince = null
+          this.send(ws, { t: 'you', seat: seat as Color, token: r.seats[seat]!.token })
+        } else {
+          this.send(ws, { t: 'you', seat: null, token: null })
+        }
+        break
+      }
+      case 'sit': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        if (!isColor(msg.seat)) return
+        const name = String(msg.name ?? '').trim().slice(0, NAME_MAX)
+        if (!name) throw new Refused('Enter your name first.')
+        const mine = this.tag(ws).seat
+        if (r.seats[msg.seat] && mine !== msg.seat) throw new Refused('That seat is taken.')
+        const token = (mine !== null && r.seats[mine]?.token) || crypto.randomUUID()
+        if (mine !== null) r.seats[mine] = null
+        r.seats[msg.seat] = { name, token, awaySince: null }
+        ws.serializeAttachment({ seat: msg.seat } satisfies Tag)
+        this.send(ws, { t: 'you', seat: msg.seat, token })
+        break
+      }
+      case 'stand': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        const seat = this.seated(ws)
+        r.seats[seat] = null
+        ws.serializeAttachment({ seat: null } satisfies Tag)
+        this.send(ws, { t: 'you', seat: null, token: null })
+        break
+      }
+      case 'mode': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (msg.mode !== 'ffa' && msg.mode !== 'teams') return
+        r.mode = msg.mode
+        break
+      }
+      case 'start': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (r.seats.some(s => !s)) throw new Refused('All four seats must be taken.')
+        r.phase = 'playing'
+        r.game = null
+        this.setGame(newGame(r.mode))
+        break
+      }
+      case 'move': {
+        const seat = this.seated(ws)
+        const g = this.playing()
+        if (!isSquareIndex(msg.from) || !isSquareIndex(msg.to)) return
+        const promo = PROMOS.find(p => p === msg.promo)
+        this.setGame(applyMove(g, seat, { from: msg.from, to: msg.to, ...(promo ? { promo } : {}) }))
+        break
+      }
+      case 'resign':
+        this.setGame(resign(this.playing(), this.seated(ws)))
+        break
+      case 'agree':
+        this.setGame(agreeEnd(this.playing(), this.seated(ws), msg.on === true))
+        break
+      case 'claim':
+        this.setGame(claimEnd(this.playing(), this.seated(ws)))
+        break
+      case 'remove': {
+        this.seated(ws)
+        if (!isColor(msg.seat) || !r.seats[msg.seat]) return
+        if (this.online(msg.seat)) throw new Refused('That player is still connected.')
+        if (r.phase === 'lobby') {
+          r.seats[msg.seat] = null
+          break
+        }
+        const g = this.playing()
+        if (g.result || !g.active[msg.seat]) return
+        if (g.turn !== msg.seat) throw new Refused('You can only remove a player who is holding up their own turn.')
+        const since = Math.max(r.seats[msg.seat]!.awaySince ?? 0, r.turnSince ?? 0)
+        if (Date.now() - since < AWAY_LIMIT_MS) throw new Refused('Give them a minute to come back.')
+        this.setGame(removePlayer(g, msg.seat))
+        break
+      }
+      case 'rematch': {
+        this.seated(ws)
+        if (r.phase !== 'playing' || !r.game?.result) throw new Refused('The game is still going.')
+        r.phase = 'lobby'
+        r.game = null
+        r.turnSince = null
+        break
+      }
+      default:
+        return
+    }
+    await this.save()
+    this.broadcast()
+  }
+}

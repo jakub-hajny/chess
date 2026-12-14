@@ -1,0 +1,81 @@
+# Crossboard
+
+Four-player chess you play online with friends. One player creates a game and sends the link, and three others join from any browser, with no accounts. You can play **free-for-all**, where points come from captures and checkmates, or **2v2 teams**. The full rules are on the home page and in `src/app/Rules.tsx`.
+
+## How it works
+
+- **`src/engine/`** is the rules: the board, moves, check, checkmate, scoring and game end. It's plain TypeScript with no DOM or network code. The page uses it to show legal moves, and the server uses it to check every move. Nobody can cheat by editing the page.
+- **`server/`** is the game server, a Cloudflare Worker. Each game is one Durable Object that holds the game, checks moves and pushes the new state to everyone over WebSockets. Games are saved after every change, so a refresh or server restart loses nothing. A game deletes itself after 7 days without activity.
+- **`src/app/`** is the React page that's hosted on Vercel.
+- **`src/protocol.ts`** holds the messages that pass between the page and the server.
+
+A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
+
+## Develop
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Open http://localhost:5173. This runs the page (Vite) and the game server (`wrangler dev` on port 8787) together.
+
+To play all four seats on one computer, use a different name for each tab so each has its own storage: `red.localhost:5173`, `blue.localhost:5173`, `yellow.localhost:5173`, `green.localhost:5173`.
+
+```bash
+npm test
+```
+
+```bash
+npm run test:e2e
+```
+
+`npm test` runs the rules unit tests. `npm run test:e2e` runs a Playwright test where four browsers play a game. It needs Google Chrome installed.
+
+## Deploy
+
+You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/` or `src/engine/` changes.
+
+### 1. GitHub
+
+The code is at https://github.com/jakub-hajny/chess (`origin`, branch `main`).
+
+### 2. Game server on Cloudflare (free)
+
+1. Create a free account at dash.cloudflare.com.
+2. Log in from this folder. This opens a browser where you approve access:
+
+   ```bash
+   npx wrangler login
+   ```
+
+3. Deploy the server:
+
+   ```bash
+   npm run deploy:server
+   ```
+
+   The first deploy asks you to pick a `workers.dev` subdomain. At the end it prints the server's address, such as `https://crossboard.<your-subdomain>.workers.dev`. Opening that address should show "Crossboard game server is running."
+
+To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc` and deploy again. Local development and this project's `chess-*.vercel.app` preview addresses are always allowed.
+
+### 3. Page on Vercel
+
+1. In Vercel, go to **Add New → Project** and import `jakub-hajny/chess`. Vercel detects the Vite preset; keep its defaults.
+2. Before deploying, add an environment variable:
+   `VITE_SERVER_URL` = `wss://crossboard.<your-subdomain>.workers.dev`
+   (Use the address from step 2, with `wss://` in place of `https://`.)
+3. Deploy.
+
+### 4. chess.jakubhajny.cz
+
+1. In the Vercel project, go to **Settings → Domains** and add `chess.jakubhajny.cz`. Vercel shows the CNAME target it wants.
+2. At WEDOS, add a CNAME record: name `chess`, value the Vercel target (without a trailing dot). Then click **Apply Changes**.
+3. Wait for Vercel to show the domain as valid. Then open https://chess.jakubhajny.cz, create a game and send the link.
+
+## Not in this version
+
+Clocks and time controls, bots, en passant, chat, and accounts or rating.

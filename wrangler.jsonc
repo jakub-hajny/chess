@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "crossboard",
+  "main": "server/index.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "GameRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
+  "vars": {
+    // Comma-separated sites that may open games. Local dev (localhost) and
+    // this project's Vercel preview URLs (chess-*.vercel.app) are always allowed.
+    "ALLOWED_ORIGINS": "https://chess.jakubhajny.cz"
+  },
+  "observability": { "enabled": true }
+}
