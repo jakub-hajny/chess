@@ -3,7 +3,7 @@ import {
   type Color, type GameState, type Mode, type PieceType,
   ALL_SQUARES, COLORS, PROMOTION_RANK, SQUARES,
   affordable, agreeEnd, applyMove, canClaimEnd, claimEnd, flag, flagAt, fromLocal, inCheck, isMating, kingSquare, legalMoves, legalMovesFrom, newGame,
-  parseSquare, playersInCheck, removePlayer, replay, resign, spawnPiece, spawnSquares, squareName, startBoard, timeLeft, toLocal,
+  parseSquare, playersInCheck, premoveTargets, removePlayer, replay, resign, spawnPiece, spawnSquares, squareName, startBoard, timeLeft, toLocal,
 } from './index.ts'
 
 const at = (name: string) => {
@@ -452,5 +452,27 @@ describe('spawning pieces with points', () => {
     const after = spawn(g, 'N', 'b4')
     expect(after.board[at('b4')]).toEqual({ c: 1, t: 'N' })
     expect(after.turn).toBe(2)
+  })
+})
+
+describe('premoves', () => {
+  const premoves = (g: GameState, from: string) => premoveTargets(g, at(from)).map(squareName).sort()
+
+  it('look through other players’ pieces, which may move away', () => {
+    const g = position('ffa', [...KINGS, [0, 'R', 'e5'], [1, 'N', 'e8'], [0, 'P', 'e11']], 1)
+    const t = premoves(g, 'e5')
+    expect(t).toEqual(expect.arrayContaining(['e8', 'e9', 'e10', 'a5', 'n5', 'e1']))
+    expect(t).not.toContain('e11') // own pieces stay put
+  })
+
+  it('stop at grey pieces, which can be taken but never move', () => {
+    const g = position('ffa', [...KINGS, [0, 'R', 'e5']], 1)
+    g.board[at('e8')] = { c: 1, t: 'N', d: true }
+    expect(premoves(g, 'e5')).toContain('e8')
+    expect(premoves(g, 'e5')).not.toContain('e9')
+  })
+
+  it('include both pawn diagonals, even with nothing there yet', () => {
+    expect(premoves(newGame('ffa'), 'e2')).toEqual(['d3', 'e3', 'e4', 'f3'])
   })
 })

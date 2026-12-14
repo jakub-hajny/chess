@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   type Color, type GameState, type Promo, type Snapshot, COLORS, COLOR_NAMES, PROMOS,
-  canClaimEnd, inCheck, kingSquare, legalMovesFrom, partner, replay, spawnSquares, startBoard,
+  canClaimEnd, inCheck, kingSquare, legalMovesFrom, partner, premoveTargets, replay, spawnSquares, squareName, startBoard,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { Board } from './Board.tsx'
@@ -9,7 +9,7 @@ import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, PLAYER_FILL } from './colors.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker } from './Home.tsx'
-import { connect, disconnect, send, setName, showError, useRoom } from './net.ts'
+import { connect, disconnect, send, setName, setPremove, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
@@ -36,21 +36,23 @@ export function Room({ code }: { code: string }) {
     return disconnect
   }, [code])
 
-  const { conn, room, seat, error, name } = useRoom()
+  const { conn, room, seat, error, name, premove } = useRoom()
   const nameInput = useRef<HTMLInputElement>(null)
   const game = room?.phase === 'playing' ? room.game : null
 
-  // A pick only holds for the position it was made in: any new move clears it.
+  // A promotion or spawn pick only holds for the position it was made in: any new move clears it.
+  // A selected piece stays selected until you move, so you can pick one while others play.
   const position = `${room?.phase}:${game?.history.length}:${game?.turn}:${!!game?.result}`
-  const [pick, setPick] = useState<{ at: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null }>(
-    { at: '', s: null, promo: null, spawn: null },
-  )
-  const selected = pick.at === position ? pick.s : null
+  const yourMoves = `${room?.phase}:${!!game?.result}:${seat === null ? '' : game?.lastMoved[seat]}`
+  const [pick, setPick] = useState<{
+    at: string; mine: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null
+  }>({ at: '', mine: '', s: null, promo: null, spawn: null })
+  const picked = pick.mine === yourMoves ? pick.s : null
   const promo = pick.at === position ? pick.promo : null
   const spawning = pick.at === position ? pick.spawn : null
-  const setSelected = (s: number | null) => setPick({ at: position, s, promo: null, spawn: null })
-  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, s: selected, promo: p, spawn: null })
-  const setSpawning = (t: Promo | null) => setPick({ at: position, s: null, promo: null, spawn: t })
+  const setSelected = (s: number | null) => setPick({ at: position, mine: yourMoves, s, promo: null, spawn: null })
+  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, mine: yourMoves, s: picked, promo: p, spawn: null })
+  const setSpawning = (t: Promo | null) => setPick({ at: position, mine: yourMoves, s: null, promo: null, spawn: t })
 
   // Looking back through the game: `view` is how many moves in, or null to follow the game live.
   const snaps = useMemo(() => (game ? replay(game) : null), [game])
@@ -62,7 +64,6 @@ export function Room({ code }: { code: string }) {
   const go = (ply: number) => setView(ply >= total ? null : Math.max(0, ply))
 
   useEffect(() => {
-    if (!total) return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable]')) return
       const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
@@ -71,7 +72,10 @@ export function Room({ code }: { code: string }) {
           const next = Math.max(0, (v === null || v >= total ? total : v) + step)
           return next >= total ? null : next
         })
-      } else if (e.key === 'Escape') setPick(p => ({ ...p, s: null, promo: null, spawn: null }))
+      } else if (e.key === 'Escape') {
+        setPick(p => ({ ...p, s: null, promo: null, spawn: null }))
+        setPremove(null)
+      }
       else if (e.key === 'Home') setView(0)
       else if (e.key === 'End') setView(null)
       else return
@@ -100,15 +104,21 @@ export function Room({ code }: { code: string }) {
   const live = !!game && !game.result
   // An earlier position is for looking only.
   const myTurn = live && !past && seat !== null && game.turn === seat && game.active[seat]
-  const mine = (s: number) => myTurn && !!board[s] && !board[s]!.d && board[s]!.c === seat
+  // While others play, you can line up your next move.
+  const waiting = live && !past && seat !== null && game.turn !== seat && game.active[seat]
+  const mine = (s: number) => (myTurn || waiting) && !!board[s] && !board[s]!.d && board[s]!.c === seat
+  // The picked piece may have been taken since.
+  const selected = picked !== null && mine(picked) ? picked : null
+  const premoveTo = waiting && selected != null ? premoveTargets(game, selected) : []
   const spawnAt = myTurn && game.spawn ? spawnSquares(game, seat) : []
   const targets = spawning
     ? spawnAt.map(s => ({ from: s, to: s }))
-    : myTurn && selected != null ? legalMovesFrom(game, selected) : []
+    : selected == null ? []
+    : myTurn ? legalMovesFrom(game, selected) : premoveTo.map(to => ({ from: selected, to }))
   const lastMove = shown?.last
 
   const tryMove = (from: number, to: number) => {
-    if (!game) return false
+    if (!game || !myTurn) return false
     const options = legalMovesFrom(game, from).filter(m => m.to === to)
     if (!options.length) return false
     if (options.length > 1) setPromo({ from, to })
@@ -127,7 +137,21 @@ export function Room({ code }: { code: string }) {
       return
     }
     if (selected != null && tryMove(selected, s)) return
+    if (selected != null && premoveTo.includes(s)) {
+      setPremove({ from: selected, to: s })
+      setSelected(null)
+      return
+    }
+    if (premove) setPremove(null)
     setSelected(mine(s) && s !== selected ? s : null)
+  }
+
+  const onDrop = (from: number, to: number) => {
+    if (tryMove(from, to)) return
+    if (waiting && premoveTargets(game, from).includes(to)) {
+      setPremove({ from, to })
+      setSelected(null)
+    }
   }
 
   const sit = (c: Color) => {
@@ -159,10 +183,15 @@ export function Room({ code }: { code: string }) {
             last={lastMove ? { from: lastMove.from, to: lastMove.to, color: lastMove.color } : null}
             checked={shown?.checked ?? []}
             promoFor={seat}
+            premove={past ? null : premove}
+            onCancel={() => {
+              setSelected(null)
+              setPremove(null)
+            }}
             canDrag={mine}
             onSquare={onSquare}
             onDragStart={s => setSelected(s)}
-            onDrop={(from, to) => { tryMove(from, to) }}
+            onDrop={onDrop}
           />
           {COLORS.map(c => <Plate key={c} room={room} game={game} snap={shown} now={!past} color={c} viewer={viewer} seat={seat} onSit={sit} />)}
           {promo && !past && seat !== null && (
@@ -325,6 +354,8 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
   room: RoomView; game: GameState; seat: Color | null; at: number; onGo: (ply: number) => void; shop: React.ReactNode
 }) {
   const [confirm, setConfirm] = useState(false)
+  const premove = useRoom(s => s.premove)
+  const premoved = premove && game.board[premove.from]
   const turnSeat = room.seats[game.turn]
   const away = !game.result && turnSeat && !turnSeat.online
   const skew = useRoom(s => s.skew)
@@ -359,6 +390,13 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
       <div className="card status" style={{ '--pc': game.result ? 'var(--ink)' : PLAYER_FILL[game.turn] } as React.CSSProperties}>
         <h2>{headline}</h2>
         {detail && <p>{detail}</p>}
+        {premove && premoved && seat !== null && (
+          <p className="premove-note">
+            <PieceIcon t={premoved.t} fill={PLAYER_FILL[seat]} size={20} />
+            <span>Premove {squareName(premove.from)} → {squareName(premove.to)}, played on your turn.</span>
+            <button className="link" onClick={() => setPremove(null)}>Cancel</button>
+          </p>
+        )}
         <p className="muted">
           {game.mode === 'ffa' ? 'Free-for-all' : `Teams: ${listNames([0, 2])} vs ${listNames([1, 3])}`}
           {game.clock ? ` · ${clockLong(game.clock)}` : ''}

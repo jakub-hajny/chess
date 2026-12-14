@@ -200,3 +200,57 @@ test('a player spends points to spawn a piece', async ({ browser }) => {
   await expect.poll(() => bots[0].errors).toEqual(['You need 10 points for that.'])
   bots.forEach(b => b.ws.close())
 })
+
+test('a premove is played the moment your turn comes, if it still can be', async ({ browser }) => {
+  const red = await (await browser.newContext()).newPage()
+  await red.goto('/')
+  await red.getByPlaceholder('e.g. Jakub').fill(NAMES[0])
+  await red.getByRole('button', { name: 'Create a game' }).click()
+  await red.waitForURL(/\/g\/[A-Z2-9]{6}$/)
+  const code = red.url().split('/').pop()!
+  await red.getByRole('button', { name: 'Red Sit here' }).click()
+  const bots = await Promise.all([1, 2, 3].map(() => rawSocket(code)))
+  bots.forEach((b, i) => b.send({ t: 'sit', seat: i + 1, name: NAMES[i + 1] }))
+  await expect(red.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
+  await red.getByRole('button', { name: 'Start game' }).click()
+  const bot = async (seat: 1 | 2 | 3, from: string, to: string) => {
+    await expect.poll(() => bots[seat - 1].room()?.game?.turn).toBe(seat)
+    bots[seat - 1].send({ t: 'move', from: parseSquare(from), to: parseSquare(to) })
+  }
+  const note = red.locator('.premove-note')
+
+  await expect(red.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await play(red, 0, 'e2', 'e4')
+  await expect(red.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+
+  // Line one up while Blue thinks; Esc and right-click both cancel it.
+  await play(red, 0, 'f2', 'f4')
+  await expect(note).toContainText('Premove f2 → f4')
+  await expect(red.locator('.premove')).toHaveCount(2)
+  await red.keyboard.press('Escape')
+  await expect(note).toHaveCount(0)
+  await play(red, 0, 'f2', 'f4')
+  await red.locator('svg.board').click({ button: 'right' })
+  await expect(note).toHaveCount(0)
+  await play(red, 0, 'f2', 'f4')
+  await expect(note).toBeVisible()
+
+  await bot(1, 'b5', 'd5')
+  await bot(2, 'j13', 'j11')
+  await bot(3, 'm6', 'l6')
+  // Red's premove goes straight in.
+  await expect(red.locator('.mv[title="f2-f4"]')).toBeVisible()
+  await expect(red.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  await expect(note).toHaveCount(0)
+
+  // A premoved capture of a pawn that then moves away is dropped.
+  await play(red, 0, 'e4', 'd5')
+  await expect(note).toContainText('Premove e4 → d5')
+  await bot(1, 'd5', 'e5')
+  await bot(2, 'k13', 'k12')
+  await bot(3, 'm7', 'l7')
+  await expect(red.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await expect(note).toHaveCount(0)
+  await expect(red.locator('.mv')).toHaveCount(8)
+  bots.forEach(b => b.ws.close())
+})

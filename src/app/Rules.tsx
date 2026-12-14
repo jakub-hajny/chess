@@ -27,6 +27,7 @@ export function Rules() {
       <h3>Clock and connection</h3>
       <ul>
         <li>With a clock, each player has their own time, which runs only on their turn. Some time controls add a few seconds after each move. Run out and you’re out, just as if you had resigned.</li>
+        <li>While others move, you can line up your next move (a premove): pick a piece and a square, and it’s played the moment your turn comes, if it’s still allowed. A pawn premoved onto your promotion row becomes a queen. Press Esc or right-click the board to cancel.</li>
         <li>If a player is disconnected for a minute on their own turn, the others can remove them.</li>
       </ul>
     </div>

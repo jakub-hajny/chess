@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Color, Mode } from '../engine/index.ts'
+import { type Color, type Mode, legalMovesFrom } from '../engine/index.ts'
 import type { ClientMsg, RoomView, ServerMsg } from '../protocol.ts'
 
 /**
@@ -15,6 +15,12 @@ const HTTP = SERVER.replace(/^ws/, 'http')
 
 type Conn = 'connecting' | 'open' | 'retrying' | 'missing'
 
+/** A move lined up while others play, sent the moment it's this player's turn. */
+export interface Premove {
+  from: number
+  to: number
+}
+
 interface RoomStore {
   code: string | null
   conn: Conn
@@ -24,6 +30,7 @@ interface RoomStore {
   skew: number
   error: string | null
   name: string
+  premove: Premove | null
 }
 
 const store = {
@@ -45,8 +52,32 @@ const store = {
 }
 
 export const useRoom = create<RoomStore>(() => ({
-  code: null, conn: 'connecting', room: null, seat: null, skew: 0, error: null, name: store.get('name') ?? '',
+  code: null, conn: 'connecting', room: null, seat: null, skew: 0, error: null, name: store.get('name') ?? '', premove: null,
 }))
+
+export function setPremove(premove: Premove | null) {
+  useRoom.setState({ premove })
+}
+
+/**
+ * After every update: once it's this player's turn, play the premove if it's
+ * still allowed (a pawn reaching the promotion row becomes a queen), and drop
+ * it either way. Also dropped if the piece was taken or the game is over.
+ */
+function playPremove() {
+  const { premove, room, seat } = useRoom.getState()
+  if (!premove) return
+  const g = room?.phase === 'playing' ? room.game : null
+  const piece = g?.board[premove.from]
+  if (!g || g.result || seat === null || !g.active[seat] || !piece || piece.d || piece.c !== seat) {
+    setPremove(null)
+    return
+  }
+  if (g.turn !== seat) return
+  setPremove(null)
+  const options = legalMovesFrom(g, premove.from).filter(m => m.to === premove.to)
+  if (options.length) send({ t: 'move', from: premove.from, to: premove.to, ...(options.length > 1 ? { promo: 'Q' as const } : {}) })
+}
 
 export function setName(name: string) {
   useRoom.setState({ name })
@@ -88,6 +119,7 @@ function open(code: string) {
     if (m.t === 'state') {
       heard = true
       useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now() })
+      playPremove()
     } else if (m.t === 'you') {
       store.set('seat:' + code, m.token)
       useRoom.setState({ seat: m.seat })
@@ -114,7 +146,7 @@ function open(code: string) {
 export function connect(code: string) {
   disconnect()
   retries = 0
-  useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null })
+  useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null, premove: null })
   open(code)
 }
 

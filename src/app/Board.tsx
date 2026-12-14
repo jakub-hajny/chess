@@ -16,6 +16,10 @@ interface Props {
   checked?: number[]
   /** Tint this player's promotion row, the line across the middle where their pawns promote. */
   promoFor?: Color | null
+  /** A move lined up for this player's next turn, drawn striped. */
+  premove?: { from: number; to: number } | null
+  /** Right-click: drop the selection and any premove. */
+  onCancel?: () => void
   canDrag?: (s: number) => boolean
   onSquare?: (s: number) => void
   onDragStart?: (s: number) => void
@@ -39,7 +43,7 @@ function promoBand(viewer: Color, color: Color): [number, number, number, number
   return [x, y, Math.max(...xs) + 1 - x, Math.max(...ys) + 1 - y]
 }
 
-export function Board({ board, viewer, selected, targets = [], last, checked = [], promoFor = null, canDrag, onSquare, onDragStart, onDrop, label }: Props) {
+export function Board({ board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop, onCancel, label }: Props) {
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; dragging: boolean } | null>(null)
   const [drag, setDrag] = useState<{ s: number; x: number; y: number } | null>(null)
@@ -103,6 +107,11 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={cancel}
+      onContextMenu={e => {
+        e.preventDefault()
+        cancel()
+        onCancel?.()
+      }}
     >
       {ALL_SQUARES.map(s => {
         const [x, y] = cell(viewer, s)
@@ -121,9 +130,18 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
           </g>
         )
       })()}
-      {last && [last.from, last.to].map(s => {
+      {last && [...new Set([last.from, last.to])].map(s => {
         const [x, y] = cell(viewer, s)
         return <rect key={'l' + s} x={x} y={y} width="1" height="1" fill={PLAYER_FILL[last.color]} opacity="0.3" />
+      })}
+      {premove && [premove.from, premove.to].map(s => {
+        const [x, y] = cell(viewer, s)
+        return (
+          <g key={'p' + s} className="premove" pointerEvents="none">
+            <rect x={x} y={y} width="1" height="1" fill="url(#premove)" />
+            <rect x={x + 0.04} y={y + 0.04} width="0.92" height="0.92" fill="none" stroke="var(--premove)" strokeWidth="0.06" rx="0.06" />
+          </g>
+        )
       })}
       {checked.map(s => {
         const [x, y] = cell(viewer, s)
@@ -148,6 +166,9 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
         <PieceGlyph t={board[drag.s]!.t} fill={PLAYER_FILL[board[drag.s]!.c]} x={drag.x - 0.5} y={drag.y - 0.6} />
       )}
       <defs>
+        <pattern id="premove" width="0.3" height="0.3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <rect width="0.13" height="0.3" fill="var(--premove)" opacity="0.4" />
+        </pattern>
         <radialGradient id="check">
           <stop offset="0.2" stopColor="#ff2a1a" stopOpacity="0.95" />
           <stop offset="1" stopColor="#ff2a1a" stopOpacity="0" />

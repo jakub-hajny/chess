@@ -162,6 +162,28 @@ export function pseudoMoves(pos: Position, from: number): Move[] {
   return out
 }
 
+/**
+ * Squares a piece could be premoved to while others are moving. The other
+ * players' pieces may still move, so it looks through them: its moves on a
+ * board holding only its owner's pieces and the grey ones, which never move,
+ * plus both of a pawn's capture diagonals. Whether the move is still allowed
+ * is checked when the turn comes.
+ */
+export function premoveTargets(pos: Position, from: number): number[] {
+  const piece = pos.board[from]
+  if (!piece || piece.d) return []
+  const me = piece.c
+  const board = pos.board.map(p => (p && !p.d && p.c !== me ? null : p))
+  const out = new Set(pseudoMoves({ ...pos, board }, from).map(m => m.to))
+  if (piece.t === 'P') {
+    for (const [dr, dc] of pawnCaptures(me)) {
+      const t = step(from, dr, dc)
+      if (t >= 0 && (!board[t] || board[t]!.d)) out.add(t)
+    }
+  }
+  return [...out]
+}
+
 function castles(pos: Position, me: Color, from: number): Move[] {
   const out: Move[] = []
   if (from !== fromLocal(me, 0, KING_FILE)) return out
