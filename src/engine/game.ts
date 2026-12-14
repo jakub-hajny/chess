@@ -3,11 +3,21 @@ import {
   fromLocal, squareName, startBoard,
 } from './board.ts'
 import {
-  type Mode, type Position, type Promo, attackersOf, inCheck, isAttacked, kingSquare, legalMoves,
+  type Mode, type Position, type Promo, PROMOS, attackersOf, inCheck, isAttacked, kingSquare, legalMoves,
   legalMovesFrom, opponents, partner, playOnBoard,
 } from './moves.ts'
 
-export type OutReason = 'checkmate' | 'stalemate' | 'kingCaptured' | 'resigned' | 'removed'
+export type OutReason = 'checkmate' | 'stalemate' | 'kingCaptured' | 'resigned' | 'removed' | 'timeout'
+
+/** A time control: each player's starting time, and the time added after each of their moves (ms). */
+export interface Clock {
+  base: number
+  inc: number
+}
+
+/** Pieces a player can spawn with points, and what each costs (free-for-all only). */
+export type SpawnCosts = Record<Promo, number>
+export const SPAWN_TYPES = PROMOS
 
 export interface Out {
   reason: OutReason
@@ -30,6 +40,14 @@ export interface MoveRecord {
   /** Players left in check by this move. */
   checks: Color[]
   text: string
+  /** A piece placed with points instead of a move: `from` equals `to`. */
+  spawn?: true
+  /** Points paid for a spawned piece. */
+  cost?: number
+  /** How long the move took (ms), when the game is timed by a server. */
+  ms?: number
+  /** Time left on the mover's clock after the move, increment included (ms). */
+  left?: number
 }
 
 export interface Result {
@@ -48,6 +66,14 @@ export interface GameState extends Position {
   /** Players who have agreed to end the game since the last move. */
   agreed: boolean[]
   result: Result | null
+  /** Spawn costs, or null if players can't spawn pieces in this game. */
+  spawn: SpawnCosts | null
+  /** The time control, or null for an untimed game. */
+  clock: Clock | null
+  /** Each player's time left (ms) when the current turn began. */
+  time: number[]
+  /** When the current turn began (ms on the server's clock), or 0 if no one keeps time. */
+  since: number
 }
 
 export class RuleError extends Error {}
@@ -59,7 +85,7 @@ export const CLAIM_LEAD = 20
 const four = <T>(v: T): T[] => [v, v, v, v]
 const name = (c: Color) => COLOR_NAMES[c]
 
-export function newGame(mode: Mode): GameState {
+export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: SpawnCosts | null = null): GameState {
   return {
     mode,
     board: startBoard(),
@@ -72,6 +98,10 @@ export function newGame(mode: Mode): GameState {
     lastMoved: four(-1),
     agreed: four(false),
     result: null,
+    spawn: mode === 'ffa' ? spawn : null,
+    clock,
+    time: four(clock?.base ?? 0),
+    since: at,
   }
 }
 
@@ -102,6 +132,7 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
     kingCaptured: 'lost their king',
     resigned: 'resigned',
     removed: 'was removed for being away',
+    timeout: 'ran out of time',
   }
   const text = `${name(color)} ${what[reason]}${by === undefined ? '' : ` by ${name(by)}`}`
 
@@ -136,7 +167,7 @@ function advanceTurn(g: GameState) {
     } while (!g.active[next] && next !== g.turn)
     if (!g.active[next]) return
     g.turn = next
-    if (legalMoves(g, next).length) return
+    if (legalMoves(g, next).length || canSpawnNow(g, next)) return
     if (inCheck(g, next)) eliminate(g, next, 'checkmate', mateCredit(g, next))
     else eliminate(g, next, 'stalemate')
   }
@@ -156,6 +187,7 @@ function refreshCastling(g: GameState) {
 
 function notation(r: Omit<MoveRecord, 'text'>): string {
   const check = r.checks.length ? '+' : ''
+  if (r.spawn) return `${r.piece}@${squareName(r.to)}${check}`
   if (r.castle) return (r.castle === 'K' ? 'O-O' : 'O-O-O') + check
   const piece = r.piece === 'P' ? '' : r.piece
   return `${piece}${squareName(r.from)}${r.captured ? 'x' : '-'}${squareName(r.to)}${r.promo ? '=' + r.promo : ''}${check}`
@@ -166,9 +198,10 @@ function guard(g: GameState, color: Color) {
   if (!g.active[color]) throw new RuleError('You are out of this game.')
 }
 
-export function applyMove(g0: GameState, color: Color, input: { from: number; to: number; promo?: Promo }): GameState {
+export function applyMove(g0: GameState, color: Color, input: { from: number; to: number; promo?: Promo }, at?: number): GameState {
   guard(g0, color)
   if (color !== g0.turn) throw new RuleError('It is not your turn.')
+  checkTime(g0, color, at)
   const piece = g0.board[input.from]
   if (!piece || piece.d || piece.c !== color) throw new RuleError('That is not your piece.')
   const options = legalMovesFrom(g0, input.from).filter(m => m.to === input.to)
@@ -176,6 +209,7 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
   const m = options.find(o => o.promo === (input.promo ?? 'Q')) ?? options[0]
 
   const g = structuredClone(g0)
+  const timing = stopClock(g, color, at)
   const captured = g.board[m.to]
   g.board = playOnBoard(g.board, m)
   refreshCastling(g)
@@ -191,39 +225,140 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
     ...(m.promo ? { promo: m.promo } : {}),
     ...(m.castle ? { castle: m.castle } : {}),
     ...(captured ? { captured: captured.t } : {}),
+    ...timing,
   }
   g.history.push(record as MoveRecord)
   g.lastMoved[color] = g.history.length - 1
 
   if (captured && !captured.d && captured.t === 'K') eliminate(g, captured.c, 'kingCaptured', color)
 
-  record.checks = opponents(g, color).filter(o => {
-    const k = kingSquare(g.board, o)
-    return k >= 0 && isAttacked(g.board, k, [color])
-  })
-  ;(record as MoveRecord).text = notation(record)
-
-  if (!g.result) advanceTurn(g)
+  finishTurn(g, record)
   return g
 }
 
-function leave(g0: GameState, color: Color, reason: 'resigned' | 'removed'): GameState {
+/** Opponents in check after a player's move; then the turn passes on. */
+function finishTurn(g: GameState, record: Omit<MoveRecord, 'text'>) {
+  record.checks = opponents(g, record.color).filter(o => {
+    const k = kingSquare(g.board, o)
+    return k >= 0 && isAttacked(g.board, k, [record.color])
+  })
+  ;(record as MoveRecord).text = notation(record)
+  if (!g.result) advanceTurn(g)
+}
+
+function checkTime(g: GameState, color: Color, at: number | undefined) {
+  if (at !== undefined && g.clock && at - g.since >= g.time[color]) throw new RuleError('Your time ran out.')
+}
+
+/** Ends the mover's turn on the clock: charge the time used, add the increment. Returns the timing to record. */
+function stopClock(g: GameState, color: Color, at: number | undefined): Pick<MoveRecord, 'ms' | 'left'> {
+  if (at === undefined) return {}
+  const ms = Math.max(0, at - g.since)
+  g.since = at
+  if (!g.clock) return { ms }
+  g.time[color] = g.time[color] - ms + g.clock.inc
+  return { ms, left: g.time[color] }
+}
+
+/**
+ * Where a player may place a spawned piece: free squares in their first two
+ * rows that leave their own king out of check.
+ */
+export function spawnSquares(g: GameState, color: Color): number[] {
+  const out: number[] = []
+  for (let lr = 0; lr < 2; lr++) {
+    for (let lf = 3; lf <= 10; lf++) {
+      const s = fromLocal(color, lr, lf)
+      if (g.board[s]) continue
+      const board = g.board.slice()
+      board[s] = { c: color, t: 'N' }
+      if (!inCheck({ ...g, board }, color)) out.push(s)
+    }
+  }
+  return out
+}
+
+/** The pieces a player can afford to spawn right now (any time, not just on their turn). */
+export function affordable(g: GameState, color: Color): Promo[] {
+  if (!g.spawn || g.result || !g.active[color]) return []
+  return SPAWN_TYPES.filter(t => g.scores[color] >= g.spawn![t])
+}
+
+function canSpawnNow(g: GameState, color: Color): boolean {
+  return affordable(g, color).length > 0 && spawnSquares(g, color).length > 0
+}
+
+/** Spend points to place a new piece on a free square in your first two rows. It takes your turn. */
+export function spawnPiece(g0: GameState, color: Color, input: { piece: Promo; to: number }, at?: number): GameState {
+  guard(g0, color)
+  if (color !== g0.turn) throw new RuleError('It is not your turn.')
+  if (!g0.spawn) throw new RuleError('This game has no spawning.')
+  const cost = g0.spawn[input.piece]
+  if (cost === undefined) throw new RuleError('You can’t spawn that piece.')
+  if (g0.scores[color] < cost) throw new RuleError(`You need ${cost} point${cost === 1 ? '' : 's'} for that.`)
+  if (!spawnSquares(g0, color).includes(input.to)) throw new RuleError('You can’t place a piece there.')
+  checkTime(g0, color, at)
+
+  const g = structuredClone(g0)
+  const timing = stopClock(g, color, at)
+  g.board[input.to] = { c: color, t: input.piece }
+  g.agreed = four(false)
+  g.scores[color] -= cost
+  const record: Omit<MoveRecord, 'text'> = {
+    color, from: input.to, to: input.to, piece: input.piece, points: 0, checks: [], spawn: true, cost, ...timing,
+  }
+  g.history.push(record as MoveRecord)
+  g.lastMoved[color] = g.history.length - 1
+  finishTurn(g, record)
+  return g
+}
+
+/**
+ * When a turn ends without a move (the player on turn leaves) or the game
+ * ends, the player who was on turn is charged for the time they used.
+ */
+function charge(g: GameState, c: Color, at: number | undefined) {
+  if (at === undefined) return
+  if (g.clock) g.time[c] = Math.max(0, g.time[c] - Math.max(0, at - g.since))
+  g.since = at
+}
+
+function leave(g0: GameState, color: Color, reason: 'resigned' | 'removed' | 'timeout', at?: number): GameState {
   guard(g0, color)
   const g = structuredClone(g0)
   eliminate(g, color, reason)
   if (!g.result && g.turn === color) advanceTurn(g)
+  if (g.result || g.turn !== g0.turn) charge(g, g0.turn, at)
   return g
 }
 
-export const resign = (g: GameState, color: Color) => leave(g, color, 'resigned')
-export const removePlayer = (g: GameState, color: Color) => leave(g, color, 'removed')
+export const resign = (g: GameState, color: Color, at?: number) => leave(g, color, 'resigned', at)
+export const removePlayer = (g: GameState, color: Color, at?: number) => leave(g, color, 'removed', at)
+
+/** A player's time left at a moment (ms); only the player on turn is counting down. */
+export function timeLeft(g: GameState, c: Color, now: number): number {
+  if (!g.clock) return Infinity
+  return !g.result && g.turn === c ? g.time[c] - Math.max(0, now - g.since) : g.time[c]
+}
+
+/** When the player on turn runs out of time, or null if no clock is running. */
+export function flagAt(g: GameState): number | null {
+  return g.clock && !g.result ? g.since + g.time[g.turn] : null
+}
+
+/** If the player on turn has run out of time, they're out: the game as it then stands. */
+export function flag(g: GameState, at: number): GameState {
+  const due = flagAt(g)
+  return due !== null && at >= due ? leave(g, g.turn, 'timeout', at) : g
+}
 
 /** Toggle a player's agreement to end the game now. When everyone still in agrees, it ends. */
-export function agreeEnd(g0: GameState, color: Color, on: boolean): GameState {
+export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number): GameState {
   guard(g0, color)
   const g = structuredClone(g0)
   g.agreed[color] = on
   if (COLORS.every(c => !g.active[c] || g.agreed[c])) {
+    charge(g, g.turn, at)
     if (g.mode === 'teams') g.result = { winners: [], reason: 'Draw by agreement.' }
     else finishByScore(g, 'Ended by agreement. Highest score wins.')
   }
@@ -239,9 +374,10 @@ export function canClaimEnd(g: GameState, color: Color): boolean {
   return g.scores[color] - g.scores[other] >= CLAIM_LEAD
 }
 
-export function claimEnd(g0: GameState, color: Color): GameState {
+export function claimEnd(g0: GameState, color: Color, at?: number): GameState {
   if (!canClaimEnd(g0, color)) throw new RuleError('You need a 20-point lead with two players left.')
   const g = structuredClone(g0)
+  charge(g, g.turn, at)
   finishByScore(g, `${name(color)} ended the game with a ${CLAIM_LEAD}+ point lead. Highest score wins.`)
   return g
 }

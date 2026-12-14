@@ -1,9 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
-  type Color, type GameState, type Mode, PROMOS, RuleError, SQUARES,
-  agreeEnd, applyMove, claimEnd, newGame, removePlayer, resign,
+  type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError, SQUARES,
+  agreeEnd, applyMove, claimEnd, flag, flagAt, newGame, removePlayer, resign, spawnPiece,
 } from '../src/engine/index.ts'
-import { AWAY_LIMIT_MS, type ClientMsg, NAME_MAX, type RoomView, type ServerMsg } from '../src/protocol.ts'
+import {
+  AWAY_LIMIT_MS, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, NAME_MAX, type RoomView, type ServerMsg, isClock,
+  isSpawnCosts,
+} from '../src/protocol.ts'
 import type { Env } from './index.ts'
 
 interface Seat {
@@ -15,6 +18,8 @@ interface Seat {
 interface Room {
   code: string
   mode: Mode
+  clock: Clock | null
+  spawn: SpawnCosts | null
   phase: 'lobby' | 'playing'
   seats: (Seat | null)[]
   game: GameState | null
@@ -41,14 +46,24 @@ export class GameRoom extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     ctx.blockConcurrencyWhile(async () => {
-      this.room = (await ctx.storage.get<Room>('room')) ?? null
+      const room = (await ctx.storage.get<Room>('room')) ?? null
+      // Rooms saved before clocks existed.
+      if (room && room.clock === undefined) room.clock = null
+      if (room && room.spawn === undefined) room.spawn = null
+      if (room?.game && room.game.spawn === undefined) room.game.spawn = null
+      if (room?.game && room.game.since === undefined) {
+        Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
+      }
+      this.room = room
     })
   }
 
   /** Called once when the room is created. False if the code is already taken. */
   async init(code: string, mode: Mode): Promise<boolean> {
     if (this.room) return false
-    this.room = { code, mode, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now() }
+    this.room = {
+      code, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
+    }
     await this.save()
     return true
   }
@@ -73,6 +88,11 @@ export class GameRoom extends DurableObject<Env> {
     } catch {
       return
     }
+    // A clock that ran out while no one was looking counts before anything else.
+    if (this.flagIfDue()) {
+      await this.save()
+      this.broadcast()
+    }
     try {
       await this.handle(ws, msg)
     } catch (e) {
@@ -94,10 +114,16 @@ export class GameRoom extends DurableObject<Env> {
     await this.dropped(ws)
   }
 
+  /** Wakes the room when a player's time runs out, and to clear it away after a week idle. */
   async alarm() {
     if (!this.room) return
+    if (this.flagIfDue()) {
+      await this.save()
+      this.broadcast()
+      return
+    }
     if (Date.now() - this.room.touched < IDLE_MS) {
-      await this.ctx.storage.setAlarm(this.room.touched + IDLE_MS)
+      await this.schedule()
       return
     }
     for (const ws of this.ctx.getWebSockets()) ws.close(4000, 'Room expired')
@@ -125,6 +151,8 @@ export class GameRoom extends DurableObject<Env> {
     return {
       code: r.code,
       mode: r.mode,
+      clock: r.clock,
+      spawn: r.spawn,
       phase: r.phase,
       seats: r.seats.map((s, i) => (s ? { name: s.name, online: this.online(i, except), awaySince: s.awaySince } : null)),
       game: r.game,
@@ -151,7 +179,23 @@ export class GameRoom extends DurableObject<Env> {
     const r = this.room!
     r.touched = Date.now()
     await this.ctx.storage.put('room', r)
-    await this.ctx.storage.setAlarm(r.touched + IDLE_MS)
+    await this.schedule()
+  }
+
+  private async schedule() {
+    const r = this.room!
+    const due = r.phase === 'playing' && r.game ? flagAt(r.game) : null
+    await this.ctx.storage.setAlarm(Math.min(r.touched + IDLE_MS, due ?? Infinity))
+  }
+
+  /** Puts out a player whose time has run out. True if that changed the game. */
+  private flagIfDue(): boolean {
+    const r = this.room!
+    if (r.phase !== 'playing' || !r.game) return false
+    const g = flag(r.game, Date.now())
+    if (g === r.game) return false
+    this.setGame(g)
+    return true
   }
 
   private async dropped(ws: WebSocket) {
@@ -226,13 +270,27 @@ export class GameRoom extends DurableObject<Env> {
         r.mode = msg.mode
         break
       }
+      case 'clock': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (msg.clock !== null && !isClock(msg.clock)) return
+        r.clock = msg.clock && { base: msg.clock.base, inc: msg.clock.inc }
+        break
+      }
+      case 'costs': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (msg.spawn !== null && !isSpawnCosts(msg.spawn)) return
+        r.spawn = msg.spawn && { Q: msg.spawn.Q, R: msg.spawn.R, B: msg.spawn.B, N: msg.spawn.N }
+        break
+      }
       case 'start': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
         if (r.seats.some(s => !s)) throw new Refused('All four seats must be taken.')
         r.phase = 'playing'
         r.game = null
-        this.setGame(newGame(r.mode))
+        this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
         break
       }
       case 'move': {
@@ -240,17 +298,24 @@ export class GameRoom extends DurableObject<Env> {
         const g = this.playing()
         if (!isSquareIndex(msg.from) || !isSquareIndex(msg.to)) return
         const promo = PROMOS.find(p => p === msg.promo)
-        this.setGame(applyMove(g, seat, { from: msg.from, to: msg.to, ...(promo ? { promo } : {}) }))
+        this.setGame(applyMove(g, seat, { from: msg.from, to: msg.to, ...(promo ? { promo } : {}) }, Date.now()))
+        break
+      }
+      case 'spawn': {
+        const seat = this.seated(ws)
+        const piece = PROMOS.find(p => p === msg.piece)
+        if (!piece || !isSquareIndex(msg.to)) return
+        this.setGame(spawnPiece(this.playing(), seat, { piece, to: msg.to }, Date.now()))
         break
       }
       case 'resign':
-        this.setGame(resign(this.playing(), this.seated(ws)))
+        this.setGame(resign(this.playing(), this.seated(ws), Date.now()))
         break
       case 'agree':
-        this.setGame(agreeEnd(this.playing(), this.seated(ws), msg.on === true))
+        this.setGame(agreeEnd(this.playing(), this.seated(ws), msg.on === true, Date.now()))
         break
       case 'claim':
-        this.setGame(claimEnd(this.playing(), this.seated(ws)))
+        this.setGame(claimEnd(this.playing(), this.seated(ws), Date.now()))
         break
       case 'remove': {
         this.seated(ws)
@@ -265,7 +330,7 @@ export class GameRoom extends DurableObject<Env> {
         if (g.turn !== msg.seat) throw new Refused('You can only remove a player who is holding up their own turn.')
         const since = Math.max(r.seats[msg.seat]!.awaySince ?? 0, r.turnSince ?? 0)
         if (Date.now() - since < AWAY_LIMIT_MS) throw new Refused('Give them a minute to come back.')
-        this.setGame(removePlayer(g, msg.seat))
+        this.setGame(removePlayer(g, msg.seat, Date.now()))
         break
       }
       case 'rematch': {

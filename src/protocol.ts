@@ -1,7 +1,7 @@
 // Messages between the page and the game server. The server sends the whole
 // room after every change, so a client that misses a message catches up on
 // the next one.
-import type { Color, GameState, Mode, Promo } from './engine/index.ts'
+import type { Clock, Color, GameState, Mode, Promo, SpawnCosts } from './engine/index.ts'
 
 export interface SeatView {
   name: string
@@ -13,6 +13,10 @@ export interface SeatView {
 export interface RoomView {
   code: string
   mode: Mode
+  /** The time control for the next game, or null for no clock. */
+  clock: Clock | null
+  /** Spawn costs for the next free-for-all game, or null for no spawning. */
+  spawn: SpawnCosts | null
   phase: 'lobby' | 'playing'
   seats: (SeatView | null)[]
   /** The game in progress or just finished; null in the lobby. */
@@ -29,6 +33,9 @@ export type ClientMsg =
   | { t: 'sit'; seat: Color; name: string }
   | { t: 'stand' }
   | { t: 'mode'; mode: Mode }
+  | { t: 'clock'; clock: Clock | null }
+  | { t: 'costs'; spawn: SpawnCosts | null }
+  | { t: 'spawn'; piece: Promo; to: number }
   | { t: 'start' }
   | { t: 'move'; from: number; to: number; promo?: Promo }
   | { t: 'resign' }
@@ -45,4 +52,28 @@ export type ServerMsg =
 /** How long a player must be offline on their own turn before the others can remove them. */
 export const AWAY_LIMIT_MS = 60_000
 export const NAME_MAX = 20
+
+/** Time controls on offer in the lobby. */
+export const CLOCKS: Clock[] = [
+  { base: 3 * 60_000, inc: 2_000 },
+  { base: 5 * 60_000, inc: 5_000 },
+  { base: 10 * 60_000, inc: 10_000 },
+]
+export const DEFAULT_CLOCK = CLOCKS[1]
+
+export const DEFAULT_SPAWN: SpawnCosts = { Q: 25, R: 15, B: 10, N: 10 }
+export const SPAWN_MAX = 99
+
+export const isSpawnCosts = (v: unknown): v is SpawnCosts => {
+  const c = v as Record<string, unknown>
+  return typeof c === 'object' && c !== null &&
+    (['Q', 'R', 'B', 'N'] as const).every(t => Number.isInteger(c[t]) && (c[t] as number) >= 1 && (c[t] as number) <= SPAWN_MAX)
+}
+
+/** Any time control within these bounds is accepted. */
+export const isClock = (v: unknown): v is Clock => {
+  const c = v as Clock
+  return typeof c === 'object' && c !== null && Number.isInteger(c.base) && Number.isInteger(c.inc) &&
+    c.base >= 5_000 && c.base <= 3 * 3600_000 && c.inc >= 0 && c.inc <= 60_000
+}
 export const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/

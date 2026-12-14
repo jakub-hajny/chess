@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import {
-  type Board as BoardT, type Color, type Move, ALL_SQUARES, fromLocal, onBoard, toLocal,
+  type Board as BoardT, type Color, type Move, ALL_SQUARES, PROMOTION_RANK, fromLocal, onBoard, toLocal,
 } from '../engine/index.ts'
 import { PLAYER_FILL } from './colors.ts'
 import { PieceGlyph } from './pieces.tsx'
@@ -14,6 +14,8 @@ interface Props {
   last?: { from: number; to: number; color: Color } | null
   /** Squares of kings in check. */
   checked?: number[]
+  /** Tint this player's promotion row, the line across the middle where their pawns promote. */
+  promoFor?: Color | null
   canDrag?: (s: number) => boolean
   onSquare?: (s: number) => void
   onDragStart?: (s: number) => void
@@ -27,7 +29,17 @@ function cell(viewer: Color, s: number): [number, number] {
   return [lf, 13 - lr]
 }
 
-export function Board({ board, viewer, selected, targets = [], last, checked = [], canDrag, onSquare, onDragStart, onDrop, label }: Props) {
+/** The promotion row as one band in screen cells: [x, y, width, height]. */
+function promoBand(viewer: Color, color: Color): [number, number, number, number] {
+  const cells = ALL_SQUARES.filter(s => toLocal(color, s)[0] === PROMOTION_RANK).map(s => cell(viewer, s))
+  const xs = cells.map(c => c[0])
+  const ys = cells.map(c => c[1])
+  const x = Math.min(...xs)
+  const y = Math.min(...ys)
+  return [x, y, Math.max(...xs) + 1 - x, Math.max(...ys) + 1 - y]
+}
+
+export function Board({ board, viewer, selected, targets = [], last, checked = [], promoFor = null, canDrag, onSquare, onDragStart, onDrop, label }: Props) {
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; dragging: boolean } | null>(null)
   const [drag, setDrag] = useState<{ s: number; x: number; y: number } | null>(null)
@@ -97,6 +109,18 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
         const dark = (x + y) % 2 === 1
         return <rect key={s} x={x} y={y} width="1" height="1" fill={dark ? 'var(--sq-dark)' : 'var(--sq-light)'} />
       })}
+      {promoFor !== null && (() => {
+        const [x, y, w, h] = promoBand(viewer, promoFor)
+        const across = w > h
+        return (
+          <g className="promo-row" pointerEvents="none">
+            <title>Your pawns promote on this row</title>
+            <rect x={x} y={y} width={w} height={h} fill={PLAYER_FILL[promoFor]} opacity="0.2" />
+            <path d={across ? `M${x} ${y}h${w}M${x} ${y + h}h${w}` : `M${x} ${y}v${h}M${x + w} ${y}v${h}`}
+              stroke={PLAYER_FILL[promoFor]} strokeWidth="0.05" strokeDasharray="0.2 0.12" opacity="0.9" />
+          </g>
+        )
+      })()}
       {last && [last.from, last.to].map(s => {
         const [x, y] = cell(viewer, s)
         return <rect key={'l' + s} x={x} y={y} width="1" height="1" fill={PLAYER_FILL[last.color]} opacity="0.3" />

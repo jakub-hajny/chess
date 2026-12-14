@@ -1,21 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Color, type GameState, type OutReason, type Promo, COLORS, COLOR_NAMES, PROMOS,
-  canClaimEnd, inCheck, kingSquare, legalMovesFrom, partner, playersInCheck, startBoard,
+  type Color, type GameState, type Promo, type Snapshot, COLORS, COLOR_NAMES, PROMOS,
+  canClaimEnd, inCheck, kingSquare, legalMovesFrom, partner, replay, spawnSquares, startBoard,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { Board } from './Board.tsx'
-import { PLAYER_FILL } from './colors.ts'
+import { ClockFace, ClockPicker } from './Clocks.tsx'
+import { OUT_SHORT, PLAYER_FILL } from './colors.ts'
+import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker } from './Home.tsx'
 import { connect, disconnect, send, setName, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
+import { SpawnPicker, SpawnShop } from './Spawn.tsx'
+import { clockLong } from './time.ts'
 
 const START = startBoard()
-
-const OUT_SHORT: Record<OutReason, string> = {
-  checkmate: 'Checkmated', stalemate: 'Stalemated', kingCaptured: 'King taken', resigned: 'Resigned', removed: 'Removed',
-}
 
 function useNow(ticking: boolean) {
   const [now, setNow] = useState(() => Date.now())
@@ -42,11 +42,44 @@ export function Room({ code }: { code: string }) {
 
   // A pick only holds for the position it was made in: any new move clears it.
   const position = `${room?.phase}:${game?.history.length}:${game?.turn}:${!!game?.result}`
-  const [pick, setPick] = useState<{ at: string; s: number | null; promo: { from: number; to: number } | null }>({ at: '', s: null, promo: null })
+  const [pick, setPick] = useState<{ at: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null }>(
+    { at: '', s: null, promo: null, spawn: null },
+  )
   const selected = pick.at === position ? pick.s : null
   const promo = pick.at === position ? pick.promo : null
-  const setSelected = (s: number | null) => setPick({ at: position, s, promo: null })
-  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, s: selected, promo: p })
+  const spawning = pick.at === position ? pick.spawn : null
+  const setSelected = (s: number | null) => setPick({ at: position, s, promo: null, spawn: null })
+  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, s: selected, promo: p, spawn: null })
+  const setSpawning = (t: Promo | null) => setPick({ at: position, s: null, promo: null, spawn: t })
+
+  // Looking back through the game: `view` is how many moves in, or null to follow the game live.
+  const snaps = useMemo(() => (game ? replay(game) : null), [game])
+  const total = game?.history.length ?? 0
+  const [view, setView] = useState<number | null>(null)
+  if (!game && view !== null) setView(null)
+  const at = view === null || view >= total ? total : view
+  const past = at < total
+  const go = (ply: number) => setView(ply >= total ? null : Math.max(0, ply))
+
+  useEffect(() => {
+    if (!total) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest?.('input, textarea, select, [contenteditable]')) return
+      const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+      if (step) {
+        setView(v => {
+          const next = Math.max(0, (v === null || v >= total ? total : v) + step)
+          return next >= total ? null : next
+        })
+      } else if (e.key === 'Escape') setPick(p => ({ ...p, s: null, promo: null, spawn: null }))
+      else if (e.key === 'Home') setView(0)
+      else if (e.key === 'End') setView(null)
+      else return
+      e.preventDefault()
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [total])
 
   if (conn === 'missing') {
     return (
@@ -61,13 +94,18 @@ export function Room({ code }: { code: string }) {
     return <main className="message"><p>{conn === 'retrying' ? 'Can’t reach the game server. Retrying…' : 'Joining game…'}</p></main>
   }
 
-  const board = game?.board ?? START
+  const shown = snaps?.[at] ?? null
+  const board = shown?.board ?? START
   const viewer: Color = seat ?? 0
   const live = !!game && !game.result
-  const myTurn = live && seat !== null && game.turn === seat && game.active[seat]
+  // An earlier position is for looking only.
+  const myTurn = live && !past && seat !== null && game.turn === seat && game.active[seat]
   const mine = (s: number) => myTurn && !!board[s] && !board[s]!.d && board[s]!.c === seat
-  const targets = myTurn && selected != null ? legalMovesFrom(game, selected) : []
-  const lastMove = game?.history.at(-1)
+  const spawnAt = myTurn && game.spawn ? spawnSquares(game, seat) : []
+  const targets = spawning
+    ? spawnAt.map(s => ({ from: s, to: s }))
+    : myTurn && selected != null ? legalMovesFrom(game, selected) : []
+  const lastMove = shown?.last
 
   const tryMove = (from: number, to: number) => {
     if (!game) return false
@@ -82,7 +120,12 @@ export function Room({ code }: { code: string }) {
   }
 
   const onSquare = (s: number) => {
-    if (promo) return
+    if (promo || past) return
+    if (spawning && spawnAt.includes(s)) {
+      send({ t: 'spawn', piece: spawning, to: s })
+      setSpawning(null)
+      return
+    }
     if (selected != null && tryMove(selected, s)) return
     setSelected(mine(s) && s !== selected ? s : null)
   }
@@ -106,21 +149,23 @@ export function Room({ code }: { code: string }) {
       </header>
 
       <div className="table">
-        <div className="board-wrap">
+        <div className={`board-col${game ? ' with-nav' : ''}`}>
+        <div className={`board-wrap${past ? ' past' : ''}`}>
           <Board
             board={board}
             viewer={viewer}
             selected={selected}
             targets={targets}
             last={lastMove ? { from: lastMove.from, to: lastMove.to, color: lastMove.color } : null}
-            checked={game ? playersInCheck(game).map(c => kingSquare(game.board, c)) : []}
+            checked={shown?.checked ?? []}
+            promoFor={seat}
             canDrag={mine}
             onSquare={onSquare}
             onDragStart={s => setSelected(s)}
             onDrop={(from, to) => { tryMove(from, to) }}
           />
-          {COLORS.map(c => <Plate key={c} room={room} game={game} color={c} viewer={viewer} seat={seat} onSit={sit} />)}
-          {promo && seat !== null && (
+          {COLORS.map(c => <Plate key={c} room={room} game={game} snap={shown} now={!past} color={c} viewer={viewer} seat={seat} onSit={sit} />)}
+          {promo && !past && seat !== null && (
             <div className="promo" role="dialog" aria-label="Promote to">
               <p>Promote to</p>
               <div>
@@ -134,11 +179,19 @@ export function Room({ code }: { code: string }) {
             </div>
           )}
         </div>
+        {game && <HistoryNav at={at} total={total} onGo={go} />}
+        </div>
 
         <aside className="panel">
           {room.phase === 'lobby'
             ? <Lobby room={room} seat={seat} name={name} nameInput={nameInput} />
-            : <GamePanel room={room} game={room.game!} seat={seat} />}
+            : (
+              <GamePanel room={room} game={room.game!} seat={seat} at={at} onGo={go}
+                shop={game?.spawn && seat !== null && game.active[seat] && !game.result && (
+                  <SpawnShop spawn={game.spawn} color={seat} score={game.scores[seat]} canAct={myTurn} squares={spawnAt.length}
+                    picked={spawning} onPick={setSpawning} />
+                )} />
+            )}
           <details className="card">
             <summary>Rules</summary>
             <Rules />
@@ -150,9 +203,13 @@ export function Room({ code }: { code: string }) {
   )
 }
 
-/** A player's name card, drawn in the cut-away corner on their right. */
-function Plate({ room, game, color, viewer, seat, onSit }: {
-  room: RoomView; game: GameState | null; color: Color; viewer: Color; seat: Color | null; onSit: (c: Color) => void
+/**
+ * A player's name card, drawn in the cut-away corner on their right. It shows
+ * the position on the board: when looking back, the score and turn back then.
+ */
+function Plate({ room, game, snap, now, color, viewer, seat, onSit }: {
+  room: RoomView; game: GameState | null; snap: Snapshot | null; now: boolean
+  color: Color; viewer: Color; seat: Color | null; onSit: (c: Color) => void
 }) {
   const side = (color - viewer + 4) % 4
   const s = room.seats[color]
@@ -167,14 +224,17 @@ function Plate({ room, game, color, viewer, seat, onSit }: {
     )
   }
 
-  const out = game?.out[color]
-  const toMove = game && !game.result && game.turn === color
+  const out = game && snap && !snap.active[color] ? game.out[color] : null
+  const toMove = snap?.turn === color
+  const timed = !!game?.clock
   let status = s.online ? '' : 'Offline'
-  if (game) {
+  if (game && snap) {
     if (out) status = OUT_SHORT[out.reason]
-    else if (toMove) status = inCheck(game, color) ? 'In check' : 'To move'
-    else if (game.agreed[color]) status = 'Offers to end'
-    if (game.result?.winners.includes(color)) status = 'Winner'
+    else if (toMove && snap.checked.includes(kingSquare(snap.board, color))) status = 'In check'
+    // With a clock, the running clock already says whose move it is.
+    else if (toMove && !timed) status = 'To move'
+    else if (now && game.agreed[color]) status = 'Offers to end'
+    if (now && game.result?.winners.includes(color)) status = 'Winner'
   }
 
   return (
@@ -182,9 +242,11 @@ function Plate({ room, game, color, viewer, seat, onSit }: {
       <span className="pcolor">
         <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />
         {seat === color ? 'You' : COLOR_NAMES[color]}
+        {timed && game.mode === 'ffa' && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
       <span className="pname" title={s.name}>{s.name}</span>
-      {game?.mode === 'ffa' && <span className="score">{game.scores[color]}</span>}
+      {!timed && game?.mode === 'ffa' && snap && <span className="score">{snap.scores[color]}</span>}
+      {timed && <ClockFace game={game} color={color} />}
       {status && <span className="pstatus">{status}</span>}
       {room.phase === 'lobby' && !s.online && seat !== null && seat !== color && (
         <button className="link small" onClick={() => send({ t: 'remove', seat: color })}>Free seat</button>
@@ -240,6 +302,18 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <ModePicker mode={room.mode} onChange={m => (seat === null ? showError('Take a seat to change the mode.') : send({ t: 'mode', mode: m }))} />
       </div>
 
+      {room.mode === 'ffa' && (
+        <div className="card">
+          <h3>Spawn pieces with points</h3>
+          <SpawnPicker spawn={room.spawn} onChange={c => (seat === null ? showError('Take a seat to change this.') : send({ t: 'costs', spawn: c }))} />
+        </div>
+      )}
+
+      <div className="card">
+        <h3>Time</h3>
+        <ClockPicker clock={room.clock} onChange={c => (seat === null ? showError('Take a seat to change the time.') : send({ t: 'clock', clock: c }))} />
+      </div>
+
       <button className="primary" disabled={filled < 4 || seat === null} onClick={() => send({ t: 'start' })}>
         {filled < 4 ? 'Start when all 4 seats are taken' : 'Start game'}
       </button>
@@ -247,7 +321,9 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   )
 }
 
-function GamePanel({ room, game, seat }: { room: RoomView; game: GameState; seat: Color | null }) {
+function GamePanel({ room, game, seat, at, onGo, shop }: {
+  room: RoomView; game: GameState; seat: Color | null; at: number; onGo: (ply: number) => void; shop: React.ReactNode
+}) {
   const [confirm, setConfirm] = useState(false)
   const turnSeat = room.seats[game.turn]
   const away = !game.result && turnSeat && !turnSeat.online
@@ -285,9 +361,12 @@ function GamePanel({ room, game, seat }: { room: RoomView; game: GameState; seat
         {detail && <p>{detail}</p>}
         <p className="muted">
           {game.mode === 'ffa' ? 'Free-for-all' : `Teams: ${listNames([0, 2])} vs ${listNames([1, 3])}`}
+          {game.clock ? ` · ${clockLong(game.clock)}` : ''}
           {seat !== null && game.mode === 'teams' && ` · your partner is ${who(room, partner(seat))}`}
         </p>
       </div>
+
+      {shop}
 
       {away && game.active[game.turn] && (
         <div className="card">
@@ -322,43 +401,7 @@ function GamePanel({ room, game, seat }: { room: RoomView; game: GameState; seat
         <button className="primary" onClick={() => send({ t: 'rematch' })}>Back to the lobby for a rematch</button>
       )}
 
-      <MoveList game={game} room={room} />
+      <MoveTable game={game} room={room} at={at} onGo={onGo} />
     </>
-  )
-}
-
-function MoveList({ game, room }: { game: GameState; room: RoomView }) {
-  const list = useRef<HTMLOListElement>(null)
-  // Keep the newest move in view by scrolling the list itself, never the page.
-  useEffect(() => {
-    const el = list.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [game.history.length, game.result])
-  const items: React.ReactNode[] = []
-  for (let i = 0; i <= game.history.length; i++) {
-    for (const c of COLORS) {
-      const o = game.out[c]
-      if (o && o.ply === i) {
-        items.push(
-          <li key={`o${c}`} className="event">
-            {who(room, c)} ({COLOR_NAMES[c]}): {OUT_SHORT[o.reason].toLowerCase()}{o.by !== undefined ? ` by ${who(room, o.by)}` : ''}
-          </li>,
-        )
-      }
-    }
-    const m = game.history[i]
-    if (m) {
-      items.push(
-        <li key={i} style={{ '--pc': PLAYER_FILL[m.color] } as React.CSSProperties}>
-          <i className="dot on" />{m.text}{m.points ? <em> +{m.points}</em> : null}
-        </li>,
-      )
-    }
-  }
-  return (
-    <div className="card">
-      <h3>Moves</h3>
-      {items.length ? <ol ref={list} className="moves">{items}</ol> : <p className="muted">No moves yet. Red starts.</p>}
-    </div>
   )
 }

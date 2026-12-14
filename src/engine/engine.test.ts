@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   type Color, type GameState, type Mode, type PieceType,
   ALL_SQUARES, COLORS, PROMOTION_RANK, SQUARES,
-  agreeEnd, applyMove, canClaimEnd, claimEnd, fromLocal, inCheck, legalMoves, legalMovesFrom, newGame,
-  parseSquare, playersInCheck, removePlayer, resign, squareName, startBoard, toLocal,
+  affordable, agreeEnd, applyMove, canClaimEnd, claimEnd, flag, flagAt, fromLocal, inCheck, isMating, kingSquare, legalMoves, legalMovesFrom, newGame,
+  parseSquare, playersInCheck, removePlayer, replay, resign, spawnPiece, spawnSquares, squareName, startBoard, timeLeft, toLocal,
 } from './index.ts'
 
 const at = (name: string) => {
@@ -169,6 +169,8 @@ describe('check and capture rules', () => {
     expect(g.out[2]).toMatchObject({ reason: 'kingCaptured', by: 1 })
     expect(g.scores[1]).toBe(20)
     expect(g.turn).toBe(3) // Yellow is skipped
+    expect(isMating(g, 1)).toBe(true)
+    expect(isMating(g, 0)).toBe(false)
   })
 })
 
@@ -290,5 +292,165 @@ describe('teams', () => {
     expect(() => applyMove(g, 1, { from: at('b5'), to: at('c5') })).toThrow('not your turn')
     expect(() => applyMove(g, 0, { from: at('b5'), to: at('c5') })).toThrow('not your piece')
     expect(() => applyMove(g, 0, { from: at('d2'), to: at('d5') })).toThrow('not allowed')
+  })
+})
+
+describe('replay', () => {
+  it('rebuilds every position of a game from its moves', () => {
+    const seen = new Map<number, GameState>()
+    const track = (g: GameState) => {
+      seen.set(g.history.length, g)
+      return g
+    }
+    let g = track(newGame('ffa'))
+    g = track(move(g, 'e2', 'e4'))
+    g = track(move(g, 'b5', 'd5'))
+    g = track(move(g, 'j13', 'j11'))
+    g = track(move(g, 'm6', 'l6'))
+    g = track(move(g, 'e4', 'd5')) // Red takes Blue's pawn: 1 point
+    g = track(resign(g, 1)) // Blue's pieces turn grey
+    g = track(move(g, 'k13', 'k12'))
+    g = track(move(g, 'm7', 'l7'))
+    g = track(move(g, 'd5', 'd6'))
+
+    const snaps = replay(g)
+    expect(snaps).toHaveLength(g.history.length + 1)
+    snaps.forEach((s, k) => {
+      const live = seen.get(k)!
+      expect(s.board).toEqual(live.board)
+      expect(s.scores).toEqual(live.scores)
+      expect(s.active).toEqual(live.active)
+      expect(s.turn).toBe(live.turn)
+      expect(s.checked).toEqual(playersInCheck(live).map(c => kingSquare(live.board, c)))
+    })
+    expect(snaps[5].board[at('b6')]).toMatchObject({ c: 1, d: true })
+    expect(snaps[4].board[at('b6')]).toEqual({ c: 1, t: 'P' })
+    expect(snaps[8].scores[0]).toBe(1)
+    expect(snaps[0].last).toBeNull()
+    expect(snaps[3].last?.text).toBe('j13-j11')
+  })
+
+  it('shows no one to move once the game is over', () => {
+    const g = resign(resign(resign(newGame('ffa'), 0), 1), 2)
+    expect(replay(g).at(-1)!.turn).toBeNull()
+  })
+})
+
+describe('clocks', () => {
+  const clock = { base: 60_000, inc: 2_000 }
+  const at = (g: GameState, from: string, to: string, t: number) =>
+    applyMove(g, g.turn, { from: parseSquare(from)!, to: parseSquare(to)! }, t)
+
+  it('charges each move to the mover and adds the increment', () => {
+    let g = newGame('ffa', clock, 1_000)
+    expect(timeLeft(g, 0, 11_000)).toBe(50_000)
+    expect(timeLeft(g, 1, 11_000)).toBe(60_000) // only the player on turn counts down
+    g = at(g, 'e2', 'e4', 11_000)
+    expect(g.time).toEqual([52_000, 60_000, 60_000, 60_000])
+    expect(g.history[0]).toMatchObject({ ms: 10_000, left: 52_000 })
+    expect(flagAt(g)).toBe(71_000)
+    g = at(g, 'b5', 'd5', 14_500)
+    expect(g.history[1]).toMatchObject({ ms: 3_500, left: 58_500 })
+  })
+
+  it('times moves without a clock too', () => {
+    const g = at(newGame('ffa', null, 5_000), 'e2', 'e4', 9_000)
+    expect(g.history[0].ms).toBe(4_000)
+    expect(g.history[0].left).toBeUndefined()
+    expect(flagAt(g)).toBeNull()
+    expect(flag(g, 1e12)).toBe(g)
+  })
+
+  it('knocks out a player whose time runs out, and play goes on', () => {
+    let g = at(newGame('ffa', clock, 0), 'e2', 'e4', 1_000) // Blue's turn from 1 s, 60 s on the clock
+    expect(flag(g, 60_999)).toBe(g)
+    expect(() => at(g, 'b5', 'd5', 61_000)).toThrow(/time ran out/)
+    g = flag(g, 61_000)
+    expect(g.out[1]).toMatchObject({ reason: 'timeout', ply: 1 })
+    expect(g.time[1]).toBe(0)
+    expect(g.turn).toBe(2)
+    expect(g.since).toBe(61_000)
+    expect(g.board[parseSquare('b6')!]).toMatchObject({ c: 1, d: true })
+  })
+
+  it('in teams, running out of time loses the game for your side', () => {
+    const g = flag(newGame('teams', clock, 0), 60_000)
+    expect(g.result?.winners).toEqual([1, 3])
+    expect(g.result?.reason).toMatch(/ran out of time/)
+    expect(timeLeft(g, 0, 1e9)).toBe(0) // clocks stop when the game ends
+  })
+
+  it('charges the player on turn when they resign, and stops the clocks at the end', () => {
+    let g = at(newGame('ffa', clock, 0), 'e2', 'e4', 1_000)
+    g = resign(g, 1, 21_000) // Blue resigns on their own turn after 20 s
+    expect(g.time[1]).toBe(40_000)
+    expect(g.turn).toBe(2)
+    g = resign(g, 3, 25_000) // Green resigns while Yellow is thinking
+    expect(g.time[2]).toBe(60_000)
+    expect(g.since).toBe(21_000)
+    g = resign(g, 0, 30_000) // Game over: Yellow's 9 s are charged
+    expect(g.result).not.toBeNull()
+    expect(g.time[2]).toBe(51_000)
+    expect(flagAt(g)).toBeNull()
+  })
+})
+
+describe('spawning pieces with points', () => {
+  const costs = { Q: 5, R: 3, B: 2, N: 1 }
+  const spawn = (g: GameState, piece: 'Q' | 'R' | 'B' | 'N', to: string) => spawnPiece(g, g.turn, { piece, to: at(to) })
+  /** Red takes a Blue pawn for 1 point, then the others move: Red to play with 1 point. */
+  const oneRound = () => {
+    let g = newGame('ffa', null, 0, costs)
+    g = move(g, 'e2', 'e4')
+    g = move(g, 'b5', 'd5')
+    g = move(g, 'j13', 'j11')
+    g = move(g, 'm6', 'l6')
+    g = move(g, 'e4', 'd5')
+    g = move(g, 'b6', 'c6')
+    g = move(g, 'k13', 'k12')
+    return move(g, 'm7', 'l7')
+  }
+
+  it('spends the points and places the piece, using the turn', () => {
+    const g0 = oneRound()
+    expect(g0.scores[0]).toBe(1)
+    expect(affordable(g0, 0)).toEqual(['N'])
+    const g = spawn(g0, 'N', 'e2')
+    expect(g.board[at('e2')]).toEqual({ c: 0, t: 'N' })
+    expect(g.scores[0]).toBe(0)
+    expect(g.turn).toBe(1)
+    expect(g.history.at(-1)).toMatchObject({ spawn: true, cost: 1, piece: 'N', text: 'N@e2' })
+    const last = replay(g).at(-1)!
+    expect(last.board).toEqual(g.board)
+    expect(last.scores).toEqual(g.scores)
+  })
+
+  it('only on a free square in your first two rows, with enough points, on your turn', () => {
+    const g = oneRound()
+    expect(() => spawn(g, 'R', 'e2')).toThrow('You need 3 points for that.')
+    expect(() => spawn(g, 'N', 'f2')).toThrow('You can’t place a piece there.') // a pawn stands there
+    expect(() => spawn(g, 'N', 'e3')).toThrow('You can’t place a piece there.') // third row
+    expect(() => spawnPiece(g, 1, { piece: 'N', to: at('e2') })).toThrow('It is not your turn.')
+    expect(spawnSquares(g, 0).map(squareName)).toEqual(['e2'])
+    // Blue's first two rows are the a- and b-files.
+    expect(spawnSquares(g, 1).map(squareName).sort()).toEqual(['b5', 'b6'])
+  })
+
+  it('is off in teams games and when not chosen', () => {
+    expect(newGame('teams', null, 0, costs).spawn).toBeNull()
+    expect(() => spawn(newGame('ffa'), 'N', 'e2')).toThrow('This game has no spawning.')
+  })
+
+  it('a player who can block check by spawning is not checkmated', () => {
+    const g0 = position('ffa', [[0, 'K', 'h1'], [0, 'R', 'm5'], [0, 'R', 'd10'], [1, 'K', 'a4'], [2, 'K', 'g14'], [3, 'K', 'n8']])
+    g0.spawn = costs
+    g0.scores[1] = 1
+    const g = move(g0, 'd10', 'd4')
+    expect(g.out[1]).toBeNull()
+    expect(g.turn).toBe(1)
+    expect(spawnSquares(g, 1).map(squareName)).toEqual(['b4']) // the only square that blocks the rook
+    const after = spawn(g, 'N', 'b4')
+    expect(after.board[at('b4')]).toEqual({ c: 1, t: 'N' })
+    expect(after.turn).toBe(2)
   })
 })
