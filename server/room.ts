@@ -1,11 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError,
-  agreeEnd, applyMove, claimEnd, colorsOf, flag, flagAt, geometry, isMode, newGame, removePlayer, resign, spawnPiece,
+  agreeEnd, applyMove, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign, scored,
+  spawnPiece,
 } from '../src/engine/index.ts'
 import {
-  AWAY_LIMIT_MS, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, NAME_MAX, type RoomView, type ServerMsg, isClock,
-  isSpawnCosts,
+  AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
+  isClock, isLevel, isSpawnCosts,
 } from '../src/protocol.ts'
 import type { Env } from './index.ts'
 
@@ -13,6 +14,10 @@ interface Seat {
   name: string
   token: string
   awaySince: number | null
+  /** A bot's level; absent for a person. */
+  bot?: Level
+  /** For a bot: the token of the player who added it, who runs it when they can. */
+  by?: string
 }
 
 interface Room {
@@ -97,8 +102,9 @@ export class GameRoom extends DurableObject<Env> {
     try {
       await this.handle(ws, msg)
     } catch (e) {
-      if (e instanceof RuleError || e instanceof Refused) this.send(ws, { t: 'error', msg: e.message })
-      else throw e
+      if (!(e instanceof RuleError || e instanceof Refused)) throw e
+      // A bot move refused is one a page sent just as another took over the bots, or after the position moved on: no one needs telling.
+      if ((msg as { as?: unknown }).as === undefined) this.send(ws, { t: 'error', msg: e.message })
     }
   }
 
@@ -119,6 +125,7 @@ export class GameRoom extends DurableObject<Env> {
   async alarm() {
     if (!this.room) return
     if (this.flagIfDue()) {
+      this.botsOnly()
       await this.save()
       this.broadcast()
       return
@@ -149,17 +156,56 @@ export class GameRoom extends DurableObject<Env> {
   private view(except?: WebSocket): RoomView {
     const r = this.room!
     const open = this.sockets(except)
+    const runner = this.runner(except)
     return {
       code: r.code,
       mode: r.mode,
       clock: r.clock,
       spawn: r.spawn,
       phase: r.phase,
-      seats: r.seats.map((s, i) => (s ? { name: s.name, online: this.online(i, except), awaySince: s.awaySince } : null)),
+      seats: r.seats.map((s, i) => {
+        if (!s) return null
+        if (s.bot) return { name: s.name, bot: s.bot, online: runner !== null, awaySince: null }
+        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince }
+      }),
       game: r.game,
       turnSince: r.turnSince,
       now: Date.now(),
       watchers: open.filter(ws => this.tag(ws).seat === null).length,
+      botRunner: runner,
+    }
+  }
+
+  /**
+   * Bots think in the browser of a person at the board: whoever added the
+   * first bot, while they're connected, else the connected player in the
+   * lowest seat. Null if there are no bots, or no one to run them.
+   */
+  private runner(except?: WebSocket): Color | null {
+    const r = this.room!
+    const bot = r.seats.find(s => s?.bot)
+    if (!bot) return null
+    const here = r.seats.flatMap((s, i) => (s && !s.bot && this.online(i, except) ? [i as Color] : []))
+    return here.find(i => r.seats[i]!.token === bot.by) ?? here[0] ?? null
+  }
+
+  /** Who a message plays for: the sender's own seat, or a bot's seat when the sender runs the bots. */
+  private actor(ws: WebSocket, as: unknown): Color {
+    const seat = this.seated(ws)
+    if (as === undefined) return seat
+    const r = this.room!
+    if (!isSeat(r.game?.mode ?? r.mode, as) || !r.seats[as]?.bot) throw new Refused('That seat has no bot.')
+    if (this.runner() !== seat) throw new Refused('Another player is running the bots.')
+    return as
+  }
+
+  /** In a points game, once everyone still in is a bot, the game ends there: no one is left to watch it through. */
+  private botsOnly() {
+    const r = this.room!
+    const g = r.game
+    if (r.phase !== 'playing' || !g || g.result || !scored(g.mode)) return
+    if (colorsOf(g.mode).every(c => !g.active[c] || r.seats[c]?.bot)) {
+      this.setGame(endByScore(g, 'Only bots were left in. Highest score wins.', Date.now()))
     }
   }
 
@@ -308,18 +354,37 @@ export class GameRoom extends DurableObject<Env> {
         r.spawn = msg.spawn && { Q: msg.spawn.Q, R: msg.spawn.R, B: msg.spawn.B, N: msg.spawn.N }
         break
       }
+      case 'bot': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        const me = this.seated(ws)
+        if (!isSeat(r.mode, msg.seat) || !isLevel(msg.level)) return
+        const old = r.seats[msg.seat]
+        if (old && !old.bot) throw new Refused('That seat is taken.')
+        r.seats[msg.seat] = {
+          name: BOT_NAMES[msg.level], token: old?.token ?? crypto.randomUUID(), awaySince: null, bot: msg.level, by: old?.by ?? r.seats[me]!.token,
+        }
+        break
+      }
+      case 'unbot': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (!isSeat(r.mode, msg.seat) || !r.seats[msg.seat]?.bot) return
+        r.seats[msg.seat] = null
+        break
+      }
       case 'start': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
         const n = colorsOf(r.mode).length
         if (r.seats.slice(0, n).some(s => !s)) throw new Refused(`All ${n} seats must be taken.`)
+        if (r.seats.slice(0, n).every(s => s?.bot)) throw new Refused('At least one person must play.')
         r.phase = 'playing'
         r.game = null
         this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
         break
       }
       case 'move': {
-        const seat = this.seated(ws)
+        const seat = this.actor(ws, msg.as)
         const g = this.playing()
         if (!isSquareIndex(g.mode, msg.from) || !isSquareIndex(g.mode, msg.to)) return
         const promo = PROMOS.find(p => p === msg.promo)
@@ -327,7 +392,7 @@ export class GameRoom extends DurableObject<Env> {
         break
       }
       case 'spawn': {
-        const seat = this.seated(ws)
+        const seat = this.actor(ws, msg.as)
         const piece = PROMOS.find(p => p === msg.piece)
         const g = this.playing()
         if (!piece || !isSquareIndex(g.mode, msg.to)) return
@@ -338,7 +403,7 @@ export class GameRoom extends DurableObject<Env> {
         this.setGame(resign(this.playing(), this.seated(ws), Date.now()))
         break
       case 'agree':
-        this.setGame(agreeEnd(this.playing(), this.seated(ws), msg.on === true, Date.now()))
+        this.setGame(agreeEnd(this.playing(), this.actor(ws, msg.as), msg.on === true, Date.now()))
         break
       case 'claim':
         this.setGame(claimEnd(this.playing(), this.seated(ws), Date.now()))
@@ -370,6 +435,7 @@ export class GameRoom extends DurableObject<Env> {
       default:
         return
     }
+    this.botsOnly()
     await this.save()
     this.broadcast()
   }

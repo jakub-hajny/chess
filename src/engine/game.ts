@@ -441,6 +441,15 @@ export function canClaimEnd(g: GameState, color: Color): boolean {
   return g.scores[color] - g.scores[other] >= CLAIM_LEAD
 }
 
+/** Ends a points game now: highest score wins. */
+export function endByScore(g0: GameState, reason: string, at?: number): GameState {
+  if (g0.result || !scored(g0.mode)) return g0
+  const g = structuredClone(g0)
+  charge(g, g.turn, at)
+  finishByScore(g, reason)
+  return g
+}
+
 export function claimEnd(g0: GameState, color: Color, at?: number): GameState {
   if (!canClaimEnd(g0, color)) throw new RuleError('You need a 20-point lead with two players left.')
   const g = structuredClone(g0)

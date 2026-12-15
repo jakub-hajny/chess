@@ -7,6 +7,8 @@ Chess you play online with friends. One player creates a game and sends the link
 - **1v1**: ordinary chess.
 - **3 players** on a six-sided board, free-for-all with points.
 
+Any free seat can take a bot, at easy, medium or hard.
+
 The full rules are on the home page and in `src/app/Rules.tsx`. Every board is described by its squares' corners in `src/engine/geometry.ts`, and the moves are worked out from how the squares touch.
 
 ## How it works
@@ -15,6 +17,9 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every board is d
 - **`server/`** is the game server, a Cloudflare Worker. Each game is one Durable Object that holds the game, checks moves and pushes the new state to everyone over WebSockets. Games are saved after every change, so a refresh or server restart loses nothing. A game deletes itself after 7 days without activity.
 - **`src/app/`** is the React page that's hosted on Vercel.
 - **`src/protocol.ts`** holds the messages that pass between the page and the server.
+- **`src/ai/`** is the bots. The server's free plan allows too little computing time per request for a bot to think there, so bots think in a Web Worker in the browser of a player at the board, and the server checks their moves like anyone else's.
+  - The 1v1 bot is [Stockfish](https://github.com/official-stockfish/Stockfish): the lite, single-threaded build of [Stockfish.js](https://github.com/nmrugg/stockfish.js), unchanged, in `public/stockfish/`. Stockfish is under the GPL v3 (`public/stockfish/COPYING.txt`); the rest of Crossboard is under the MIT licence.
+  - The other boards use Crossboard's own search in `src/ai/search.ts`. It uses alpha-beta for 1v1 and teams, and best-reply search for free-for-all and 3 players.
 
 A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
 
@@ -82,4 +87,4 @@ To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc
 
 ## Not in this version
 
-Clocks and time controls, bots, en passant, chat, and accounts or rating.
+Chat, game analysis, and accounts or ratings.

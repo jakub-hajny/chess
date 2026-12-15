@@ -1,10 +1,18 @@
 // Messages between the page and the game server. The server sends the whole
 // room after every change, so a client that misses a message catches up on
 // the next one.
+import type { Level } from './ai/search.ts'
 import type { Clock, Color, GameState, Mode, Promo, SpawnCosts } from './engine/index.ts'
+
+export type { Level } from './ai/search.ts'
+export const BOT_LEVELS: Level[] = ['easy', 'medium', 'hard']
+export const isLevel = (v: unknown): v is Level => BOT_LEVELS.includes(v as Level)
+export const BOT_NAMES: Record<Level, string> = { easy: 'Easy bot', medium: 'Medium bot', hard: 'Hard bot' }
 
 export interface SeatView {
   name: string
+  /** A bot's level; absent for a person. */
+  bot?: Level
   online: boolean
   /** When the player's last connection dropped (server time), if they're offline. */
   awaySince: number | null
@@ -26,6 +34,8 @@ export interface RoomView {
   /** Server clock when this view was sent, to line up countdowns. */
   now: number
   watchers: number
+  /** The seated player whose page plays the bots' moves, or null if there are no bots or no one to run them. */
+  botRunner: Color | null
 }
 
 export type ClientMsg =
@@ -35,11 +45,14 @@ export type ClientMsg =
   | { t: 'mode'; mode: Mode }
   | { t: 'clock'; clock: Clock | null }
   | { t: 'costs'; spawn: SpawnCosts | null }
-  | { t: 'spawn'; piece: Promo; to: number }
+  | { t: 'bot'; seat: Color; level: Level }
+  | { t: 'unbot'; seat: Color }
+  // `as`: the bot runner plays for a bot's seat.
+  | { t: 'spawn'; piece: Promo; to: number; as?: Color }
   | { t: 'start' }
-  | { t: 'move'; from: number; to: number; promo?: Promo }
+  | { t: 'move'; from: number; to: number; promo?: Promo; as?: Color }
   | { t: 'resign' }
-  | { t: 'agree'; on: boolean }
+  | { t: 'agree'; on: boolean; as?: Color }
   | { t: 'claim' }
   | { t: 'remove'; seat: Color }
   | { t: 'rematch' }

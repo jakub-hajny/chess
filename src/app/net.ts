@@ -90,6 +90,9 @@ export async function createRoom(mode: Mode): Promise<string> {
   return ((await res.json()) as { code: string }).code
 }
 
+let bots: typeof import('./bots.ts') | null = null
+const loadBots = async () => (bots ??= await import('./bots.ts'))
+
 let ws: WebSocket | null = null
 let retries = 0
 let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -120,6 +123,8 @@ function open(code: string) {
       heard = true
       useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now() })
       playPremove()
+      // The bot code loads only in rooms with bots.
+      if (bots || m.room.botRunner !== null) void loadBots().then(b => b.runBots())
     } else if (m.t === 'you') {
       store.set('seat:' + code, m.token)
       useRoom.setState({ seat: m.seat })
@@ -151,6 +156,7 @@ export function connect(code: string) {
 }
 
 export function disconnect() {
+  bots?.stopBots()
   clearTimeout(retryTimer)
   const sock = ws
   ws = null

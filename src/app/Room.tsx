@@ -6,6 +6,7 @@ import {
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { Board } from './Board.tsx'
+import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
@@ -287,20 +288,20 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   const out = game && snap && !snap.active[color] ? game.out[color] : null
   const toMove = snap?.turn === color
   const timed = !!game?.clock
-  let status = s.online ? '' : 'Offline'
+  let status = s.online ? '' : s.bot ? 'Waiting' : 'Offline'
   if (game && snap) {
     if (out) status = OUT_SHORT[out.reason]
     else if (toMove && snap.checked.includes(kingSquare(snap.board, color))) status = 'In check'
     // With a clock, the running clock already says whose move it is.
     else if (toMove && !timed) status = 'To move'
-    else if (now && game.agreed[color]) status = 'Offers to end'
+    else if (now && !game.result && game.agreed[color]) status = 'Offers to end'
     if (now && game.result?.winners.includes(color)) status = 'Winner'
   }
 
   return (
     <div className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={style}>
       <span className="pcolor">
-        <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />
+        {s.bot ? <BotIcon /> : <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />}
         <span className="pclabel">{seat === color ? 'You' : name}</span>
         {timed && scored(mode) && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
@@ -308,7 +309,10 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
       {!timed && game && scored(mode) && snap && <span className="score">{snap.scores[color]}</span>}
       {timed && <ClockFace game={game} color={color} />}
       {status && <span className="pstatus">{status}</span>}
-      {room.phase === 'lobby' && !s.online && seat !== null && seat !== color && (
+      {room.phase === 'lobby' && seat !== null && s.bot && (
+        <button className="link small" onClick={() => send({ t: 'unbot', seat: color })}>Remove bot</button>
+      )}
+      {room.phase === 'lobby' && !s.online && !s.bot && seat !== null && seat !== color && (
         <button className="link small" onClick={() => send({ t: 'remove', seat: color })}>Free seat</button>
       )}
     </div>
@@ -356,6 +360,11 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
           <button className="secondary" onClick={copy}>{copied ? 'Copied' : 'Copy link'}</button>
         </div>
         <p className="muted">Or tell them the code <strong className="code">{room.code}</strong></p>
+      </div>
+
+      <div className="card">
+        <h3>Bots</h3>
+        <BotPicker room={room} seat={seat} />
       </div>
 
       <div className="card">

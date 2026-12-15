@@ -1,5 +1,5 @@
 import { type Page, expect, test } from '@playwright/test'
-import { type Color, COLOR_NAMES, type Mode, parseSquare, toLocal } from '../src/engine/index.ts'
+import { type Color, COLOR_NAMES, type Mode, legalMoves, parseSquare, toLocal } from '../src/engine/index.ts'
 import { GAME_SERVER } from '../playwright.config.ts'
 import type { RoomView } from '../src/protocol.ts'
 
@@ -355,4 +355,113 @@ test('changing the mode in the lobby moves players into seats the new mode has',
   await expect.poll(() => ana.room()?.game?.mode).toBe('duel')
   expect(ana.room()!.game!.active).toEqual([true, true])
   for (const s of [ana, cleo, dan]) s.ws.close()
+})
+
+/** Pick a bot for a seat in the lobby's Bots card. */
+async function addBot(page: Page, color: string, level: 'Easy' | 'Medium' | 'Hard') {
+  const group = page.getByRole('radiogroup', { name: `Bot for ${color}` })
+  await group.getByRole('radio', { name: level }).click()
+  await expect(group.getByRole('radio', { name: level })).toHaveAttribute('aria-checked', 'true')
+}
+
+test('1v1 against a bot: Stockfish answers every move', async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage()
+  await host(page, '1v1', 'Ana', 'White')
+  await addBot(page, 'Black', 'Easy')
+  await expect(page.locator('.plate.strip.top')).toContainText('Easy bot')
+  await page.getByRole('button', { name: 'Start game' }).click()
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+
+  await tap(page, 'duel', 'e2')
+  await tap(page, 'duel', 'e4')
+  await expect(page.locator('.mv')).toHaveCount(2, { timeout: 20_000 })
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await tap(page, 'duel', 'g1')
+  await tap(page, 'duel', 'f3')
+  await expect(page.locator('.mv')).toHaveCount(4, { timeout: 20_000 })
+})
+
+for (const [label, mode, me, others, from, to] of [
+  ['Free-for-all', 'ffa', 'Red', ['Blue', 'Yellow', 'Green'], 'h2', 'h3'],
+  ['3 players', 'tri', 'Red', ['Blue', 'Yellow'], 'Red e2', 'Red e4'],
+] as const) {
+  test(`${label}: bots fill the other seats and take their turns`, async ({ browser }) => {
+    const page = await (await browser.newContext()).newPage()
+    await host(page, label, 'Ana', me)
+    for (const c of others) await addBot(page, c, 'Easy')
+    await expect(page.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
+    await page.getByRole('button', { name: 'Start game' }).click()
+    await expect(page.locator('.plate .botmark')).toHaveCount(others.length)
+
+    await tap(page, mode, from)
+    await tap(page, mode, to)
+    await expect(page.locator('.mv')).toHaveCount(others.length + 1, { timeout: 20_000 })
+    await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  })
+}
+
+test('when the player running the bots leaves, another takes over', async ({ browser }) => {
+  const [a, b] = await Promise.all([0, 1].map(async () => (await browser.newContext()).newPage()))
+  const code = await host(a, 'Free-for-all', 'Ana', 'Red')
+  await b.goto(`/g/${code}`)
+  await b.getByPlaceholder('e.g. Jakub').fill('Ben')
+  await b.getByRole('button', { name: 'Blue Sit here' }).click()
+  await addBot(a, 'Yellow', 'Easy')
+  await addBot(a, 'Green', 'Easy')
+  await a.getByRole('button', { name: 'Start game' }).click()
+
+  // Ana's page runs the bots.
+  await tap(a, 'ffa', 'h2')
+  await tap(a, 'ffa', 'h3')
+  await tap(b, 'ffa', 'b9')
+  await tap(b, 'ffa', 'd9')
+  await expect(a.locator('.mv')).toHaveCount(4, { timeout: 20_000 })
+  await expect(a.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await tap(a, 'ffa', 'g2')
+  await tap(a, 'ffa', 'g3')
+  await expect(b.getByRole('heading', { name: 'Your move' })).toBeVisible()
+
+  // Ana leaves; Ben's page carries on with the bots.
+  await a.context().close()
+  await tap(b, 'ffa', 'b6')
+  await tap(b, 'ffa', 'c6')
+  await expect(b.locator('.mv')).toHaveCount(8, { timeout: 20_000 })
+  await expect(b.getByRole('heading', { name: 'Ana to move' })).toBeVisible()
+})
+
+test('the server takes a bot’s move only from the player running the bots', async () => {
+  const res = await fetch(`http://localhost:${GAME_SERVER}/rooms`, { method: 'POST', body: JSON.stringify({ mode: 'ffa' }) })
+  const { code } = (await res.json()) as { code: string }
+  const [ana, ben] = await Promise.all([rawSocket(code), rawSocket(code)])
+  ana.send({ t: 'sit', seat: 0, name: 'Ana' })
+  ben.send({ t: 'sit', seat: 1, name: 'Ben' })
+  await expect.poll(() => ben.room()?.seats[1]?.name).toBe('Ben')
+  ana.send({ t: 'bot', seat: 2, level: 'easy' })
+  ana.send({ t: 'bot', seat: 3, level: 'easy' })
+  await expect.poll(() => ben.room()?.seats.map(s => s?.bot ?? null)).toEqual([null, null, 'easy', 'easy'])
+  expect(ben.room()!.botRunner).toBe(0)
+  ana.send({ t: 'start' })
+  await expect.poll(() => ben.room()?.game?.turn).toBe(0)
+  ana.send({ t: 'move', from: parseSquare('h2'), to: parseSquare('h3') })
+  await expect.poll(() => ben.room()?.game?.turn).toBe(1)
+  ben.send({ t: 'move', from: parseSquare('b9'), to: parseSquare('d9') })
+  await expect.poll(() => ben.room()?.game?.turn).toBe(2)
+
+  // Yellow is a bot: Ben's move for it is ignored, Ana's is played.
+  const m = legalMoves(ben.room()!.game!, 2)[0]
+  ben.send({ t: 'move', from: m.from, to: m.to, as: 2 })
+  await new Promise(r => setTimeout(r, 500))
+  expect(ben.room()!.game!.history).toHaveLength(2)
+  expect(ben.errors).toEqual([])
+  ana.send({ t: 'move', from: m.from, to: m.to, as: 2 })
+  await expect.poll(() => ben.room()?.game?.history.length).toBe(3)
+  // A player can't play for a seat with no bot.
+  ana.send({ t: 'move', from: parseSquare('b6'), to: parseSquare('c6'), as: 1 })
+  await new Promise(r => setTimeout(r, 300))
+  expect(ben.room()!.game!.history).toHaveLength(3)
+
+  // When Ana goes, Ben runs the bots.
+  ana.ws.close()
+  await expect.poll(() => ben.room()?.botRunner).toBe(1)
+  ben.ws.close()
 })

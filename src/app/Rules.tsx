@@ -49,6 +49,20 @@ export function Rules() {
         </ul>
       </section>
       <section>
+        <h3>Bots</h3>
+        <ul>
+          <li>Any free seat can take a bot, easy, medium or hard. At least one person has to play.</li>
+          <li>Bots think in the browser of a player at the board: whoever added them, or another player if they leave. With no one there, the bots wait.</li>
+          <li>A bot agrees to a draw in 1v1 or teams when it isn’t ahead. In a points game it agrees to end only when it’s leading. Once only bots are left in a points game, the game ends and the highest score wins.</li>
+          <li>
+            The 1v1 bot is <a href="https://stockfishchess.org/" target="_blank" rel="noreferrer">Stockfish</a>, free software under the GPL
+            (<a href="https://github.com/official-stockfish/Stockfish" target="_blank" rel="noreferrer">source</a>,
+            {' '}<a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noreferrer">browser version</a>), set weaker for easy and medium.
+            The bots on the other boards are Crossboard’s own.
+          </li>
+        </ul>
+      </section>
+      <section>
         <h3>Clock and connection</h3>
         <ul>
           <li>With a clock, each player has their own time, which runs only on their turn. Some time controls add a few seconds after each move. Run out and you’re out, just as if you had resigned.</li>
