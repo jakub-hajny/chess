@@ -6,6 +6,8 @@ import { Room } from './Room.tsx'
 const Analysis = lazy(() => import('./Analysis.tsx'))
 const Local = lazy(() => import('./Local.tsx'))
 const ChessClock = lazy(() => import('./ChessClock.tsx'))
+const Profile = lazy(() => import('./Profile.tsx'))
+const SavedGame = lazy(() => import('./SavedGame.tsx'))
 
 const PAGES: [RegExp, React.LazyExoticComponent<() => React.JSX.Element>, string][] = [
   [/^\/analysis\/?$/, Analysis, 'Opening the analysis…'],
@@ -22,14 +24,21 @@ export function App() {
   }, [])
   const room = /^\/g\/([A-Za-z0-9]{6})\/?$/.exec(path)
   if (room) return <Room key={room[1]} code={room[1].toUpperCase()} />
+  const user = /^\/u\/([^/]+)\/?$/.exec(path)
+  if (user) {
+    const name = decodeURIComponent(user[1])
+    return <Lazy wait="Opening the profile…"><Profile key={name} name={name} /></Lazy>
+  }
+  const saved = /^\/game\/([a-z0-9]{12})\/?$/.exec(path)
+  if (saved) return <Lazy wait="Opening the game…"><SavedGame key={saved[1]} id={saved[1]} /></Lazy>
   const page = PAGES.find(([re]) => re.test(path))
   if (page) {
     const [, Page, wait] = page
-    return (
-      <Suspense fallback={<main className="message"><p>{wait}</p></main>}>
-        <Page />
-      </Suspense>
-    )
+    return <Lazy wait={wait}><Page /></Lazy>
   }
   return <Home />
+}
+
+function Lazy({ wait, children }: { wait: string; children: React.ReactNode }) {
+  return <Suspense fallback={<main className="message"><p>{wait}</p></main>}>{children}</Suspense>
 }

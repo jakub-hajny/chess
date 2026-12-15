@@ -22,3 +22,7 @@ export const MODE_LINE: Record<Mode, string> = {
   tri: 'Three players, free-for-all',
 }
 
+
+export const MODE_TITLE: Record<Mode, string> = { ffa: 'Free-for-all', teams: '2v2 teams', duel: '1v1', tri: '3 players' }
+
+export const dateText = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })

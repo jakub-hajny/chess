@@ -7,6 +7,10 @@
     "bindings": [{ "name": "ROOMS", "class_name": "GameRoom" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
+  // Accounts and saved games. The tables are in migrations/.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "crossboard", "database_id": "c707cb68-f6cd-4b7e-ba7b-827ef1d3b440", "migrations_dir": "migrations" }
+  ],
   "vars": {
     // Comma-separated sites that may open games. Local dev (localhost) and
     // this project's Vercel addresses (chess-*, 4chess-*, 4-chess-*.vercel.app) are always allowed.

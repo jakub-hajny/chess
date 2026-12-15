@@ -5,6 +5,8 @@ import {
   spawnSquares, squareName,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
+import { AccountButton, AccountMark } from './Account.tsx'
+import { useAccount } from './account.ts'
 import { Board } from './Board.tsx'
 import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
@@ -39,9 +41,19 @@ export function Room({ code }: { code: string }) {
     return disconnect
   }, [code])
 
-  const { conn, room, seat, error, name, premove } = useRoom()
+  const { conn, room, seat, error, premove } = useRoom()
+  const typed = useRoom(s => s.name)
+  // Signed in, you play under your account name.
+  const me = useAccount(s => s.me)
+  const name = me?.name ?? typed
   const nameInput = useRef<HTMLInputElement>(null)
   const game = room?.phase === 'playing' ? room.game : null
+
+  // On a phone the lobby's settings are below the board: when the game starts, back up to the board.
+  const phase = room?.phase
+  useEffect(() => {
+    if (phase === 'playing' && matchMedia('(max-width: 899px)').matches) scrollTo({ top: 0, behavior: 'smooth' })
+  }, [phase])
 
   // A promotion or spawn pick only holds for the position it was made in: any new move clears it.
   // A selected piece stays selected until you move, so you can pick one while others play.
@@ -187,6 +199,7 @@ export function Room({ code }: { code: string }) {
         <span className="code" title="Game code">{room.code}</span>
         {room.watchers > 0 && <span className="muted">{room.watchers} watching</span>}
         {conn === 'retrying' && <span className="warn">Reconnecting…</span>}
+        <AccountButton />
       </header>
 
       <div className="table">
@@ -292,7 +305,8 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
     <div className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={style}>
       <span className="pcolor">
         {s.bot ? <BotIcon /> : <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />}
-        <span className="pclabel">{seat === color ? 'You' : name}</span>
+        <span className={`pclabel${seat === color ? ' me' : ''}`} title={name}>{seat === color ? 'You' : name}</span>
+        {s.account && seat !== color && <AccountMark />}
         {timed && scored(mode) && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
       <span className="pname" title={s.name}>{s.name}</span>
@@ -325,6 +339,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
     }
   }
 
+  const me = useAccount(s => s.me)
   const rename = () => {
     if (seat !== null && name.trim() && name.trim() !== room.seats[seat]?.name) send({ t: 'sit', seat, name: name.trim() })
   }
@@ -333,14 +348,22 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
     <>
       <div className="card">
         <h2>{filled === n ? 'Everyone’s here' : `Waiting for players: ${filled} of ${n}`}</h2>
-        <label className="field">
-          <span>Your name</span>
-          <input ref={nameInput} value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub"
-            onChange={e => setName(e.target.value)} onBlur={rename} onKeyDown={e => e.key === 'Enter' && rename()} />
-        </label>
+        {me ? (
+          <p>You play as <strong>{me.name}</strong>. Your finished games are kept on your profile.</p>
+        ) : (
+          <label className="field">
+            <span>Your name</span>
+            <input ref={nameInput} value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub"
+              onChange={e => setName(e.target.value)} onBlur={rename} onKeyDown={e => e.key === 'Enter' && rename()} />
+          </label>
+        )}
         {seat === null
           ? <p className="muted">{room.mode === 'duel' ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
           : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
+        {/* Near the top, so it's in reach on a phone; the settings below can be changed until then. */}
+        <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
+          {filled < n ? `Start when ${n === 2 ? 'both' : `all ${n}`} seats are taken` : 'Start game'}
+        </button>
       </div>
 
       <div className="card">
@@ -374,9 +397,6 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <ClockPicker clock={room.clock} onChange={c => (seat === null ? showError('Take a seat to change the time.') : send({ t: 'clock', clock: c }))} />
       </div>
 
-      <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
-        {filled < n ? `Start when ${n === 2 ? 'both' : `all ${n}`} seats are taken` : 'Start game'}
-      </button>
     </>
   )
 }
@@ -465,6 +485,13 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
             <button className="link" onClick={() => setConfirm(true)}>Resign…</button>
           )}
         </div>
+      )}
+
+      {game.result && room.saved && (
+        <p className="saved-note">
+          Saved: <a href={`/game/${room.saved}`} onClick={e => { e.preventDefault(); navigate(`/game/${room.saved}`) }}>a lasting link to this game</a>,
+          also on the signed-in players’ profiles.
+        </p>
       )}
 
       {game.result && (

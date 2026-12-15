@@ -8,6 +8,7 @@ import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
   isClock, isLevel, isSpawnCosts,
 } from '../src/protocol.ts'
+import { type User, saveGame, userOf } from './accounts.ts'
 import type { Env } from './index.ts'
 
 interface Seat {
@@ -18,6 +19,8 @@ interface Seat {
   bot?: Level
   /** For a bot: the token of the player who added it, who runs it when they can. */
   by?: string
+  /** A signed-in player's account id. */
+  user?: string
 }
 
 interface Room {
@@ -30,10 +33,14 @@ interface Room {
   game: GameState | null
   turnSince: number | null
   touched: number
+  /** The finished game's id once it's saved to the players' profiles. */
+  saved: string | null
 }
 
 interface Tag {
   seat: Color | null
+  /** Who is signed in on this connection, if anyone. */
+  user?: User
 }
 
 const IDLE_MS = 7 * 24 * 3600 * 1000
@@ -57,6 +64,7 @@ export class GameRoom extends DurableObject<Env> {
       if (room && room.clock === undefined) room.clock = null
       if (room && room.spawn === undefined) room.spawn = null
       if (room?.game && room.game.spawn === undefined) room.game.spawn = null
+      if (room && room.saved === undefined) room.saved = null
       if (room?.game && room.game.since === undefined) {
         Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
       }
@@ -69,6 +77,7 @@ export class GameRoom extends DurableObject<Env> {
     if (this.room) return false
     this.room = {
       code, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
+      saved: null,
     }
     await this.save()
     return true
@@ -96,6 +105,7 @@ export class GameRoom extends DurableObject<Env> {
     }
     // A clock that ran out while no one was looking counts before anything else.
     if (this.flagIfDue()) {
+      await this.record()
       await this.save()
       this.broadcast()
     }
@@ -126,6 +136,7 @@ export class GameRoom extends DurableObject<Env> {
     if (!this.room) return
     if (this.flagIfDue()) {
       this.botsOnly()
+      await this.record()
       await this.save()
       this.broadcast()
       return
@@ -143,6 +154,28 @@ export class GameRoom extends DurableObject<Env> {
 
   private tag(ws: WebSocket): Tag {
     return (ws.deserializeAttachment() as Tag | null) ?? { seat: null }
+  }
+
+  /** Seats a connection (or stands it up), keeping who is signed in on it. */
+  private place(ws: WebSocket, seat: Color | null, token: string | null) {
+    ws.serializeAttachment({ ...this.tag(ws), seat } satisfies Tag)
+    this.send(ws, { t: 'you', seat, token })
+  }
+
+  /** Saves a finished game that a signed-in player played in, once. */
+  private saving = false
+  private async record() {
+    const r = this.room!
+    if (r.phase !== 'playing' || !r.game?.result || r.saved !== null || this.saving) return
+    if (!r.seats.some(s => s?.user)) return
+    this.saving = true
+    try {
+      r.saved = await saveGame(this.env, r.game, r.seats)
+    } catch (e) {
+      console.error('Could not save the game', e)
+    } finally {
+      this.saving = false
+    }
   }
 
   private sockets(except?: WebSocket): WebSocket[] {
@@ -166,13 +199,14 @@ export class GameRoom extends DurableObject<Env> {
       seats: r.seats.map((s, i) => {
         if (!s) return null
         if (s.bot) return { name: s.name, bot: s.bot, online: runner !== null, awaySince: null }
-        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince }
+        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true } : {}) }
       }),
       game: r.game,
       turnSince: r.turnSince,
       now: Date.now(),
       watchers: open.filter(ws => this.tag(ws).seat === null).length,
       botRunner: runner,
+      saved: r.saved,
     }
   }
 
@@ -271,9 +305,7 @@ export class GameRoom extends DurableObject<Env> {
       if (free >= 0) r.seats[free] = s
       const seat = free >= 0 ? (free as Color) : null
       for (const ws of this.ctx.getWebSockets()) {
-        if (this.tag(ws).seat !== i) continue
-        ws.serializeAttachment({ seat } satisfies Tag)
-        this.send(ws, { t: 'you', seat, token: seat === null ? null : s.token })
+        if (this.tag(ws).seat === i) this.place(ws, seat, seat === null ? null : s.token)
       }
     }
   }
@@ -300,36 +332,45 @@ export class GameRoom extends DurableObject<Env> {
     const r = this.room!
     switch (msg.t) {
       case 'hello': {
-        const seat = typeof msg.token === 'string' ? r.seats.findIndex(s => s?.token === msg.token) : -1
+        const user = msg.session === undefined ? null : await userOf(this.env, msg.session)
+        ws.serializeAttachment({ seat: null, ...(user ? { user } : {}) } satisfies Tag)
+        // Back to this browser's seat, or a signed-in player's seat from any device.
+        let seat = typeof msg.token === 'string' ? r.seats.findIndex(s => s !== null && s.token === msg.token && !s.bot) : -1
+        if (seat < 0 && user) seat = r.seats.findIndex(s => s?.user === user.id)
         if (seat >= 0) {
-          ws.serializeAttachment({ seat: seat as Color } satisfies Tag)
           r.seats[seat]!.awaySince = null
-          this.send(ws, { t: 'you', seat: seat as Color, token: r.seats[seat]!.token })
+          this.place(ws, seat as Color, r.seats[seat]!.token)
         } else {
-          this.send(ws, { t: 'you', seat: null, token: null })
+          this.place(ws, null, null)
         }
         break
       }
       case 'sit': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         if (!isSeat(r.mode, msg.seat)) return
-        const name = String(msg.name ?? '').trim().slice(0, NAME_MAX)
+        const { user } = this.tag(ws)
+        // A signed-in player sits under their account name; a guest under the name they typed.
+        const name = user?.name ?? String(msg.name ?? '').trim().slice(0, NAME_MAX)
         if (!name) throw new Refused('Enter your name first.')
-        const mine = this.tag(ws).seat
+        // One seat an account: sitting elsewhere, from any device, moves them.
+        const own = user ? r.seats.findIndex(s => s?.user === user.id) : -1
+        const mine = this.tag(ws).seat ?? (own >= 0 ? (own as Color) : null)
         if (r.seats[msg.seat] && mine !== msg.seat) throw new Refused('That seat is taken.')
         const token = (mine !== null && r.seats[mine]?.token) || crypto.randomUUID()
         if (mine !== null) r.seats[mine] = null
-        r.seats[msg.seat] = { name, token, awaySince: null }
-        ws.serializeAttachment({ seat: msg.seat } satisfies Tag)
-        this.send(ws, { t: 'you', seat: msg.seat, token })
+        if (own >= 0) r.seats[own] = null
+        r.seats[msg.seat] = { name, token, awaySince: null, ...(user ? { user: user.id } : {}) }
+        for (const other of this.ctx.getWebSockets()) {
+          const t = this.tag(other)
+          if (other === ws || (user && t.user?.id === user.id) || (mine !== null && t.seat === mine)) this.place(other, msg.seat, token)
+        }
         break
       }
       case 'stand': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         const seat = this.seated(ws)
         r.seats[seat] = null
-        ws.serializeAttachment({ seat: null } satisfies Tag)
-        this.send(ws, { t: 'you', seat: null, token: null })
+        for (const other of this.ctx.getWebSockets()) if (this.tag(other).seat === seat) this.place(other, null, null)
         break
       }
       case 'mode': {
@@ -380,6 +421,7 @@ export class GameRoom extends DurableObject<Env> {
         if (r.seats.slice(0, n).every(s => s?.bot)) throw new Refused('At least one person must play.')
         r.phase = 'playing'
         r.game = null
+        r.saved = null
         this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
         break
       }
@@ -430,12 +472,14 @@ export class GameRoom extends DurableObject<Env> {
         r.phase = 'lobby'
         r.game = null
         r.turnSince = null
+        r.saved = null
         break
       }
       default:
         return
     }
     this.botsOnly()
+    await this.record()
     await this.save()
     this.broadcast()
   }

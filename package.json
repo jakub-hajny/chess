@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n web,server -c blue,magenta \"vite\" \"wrangler dev --port 8787\"",
+    "dev": "concurrently -k -n web,server -c blue,magenta \"vite\" \"npm run dev:server\"",
     "dev:web": "vite",
-    "dev:server": "wrangler dev --port 8787",
+    "dev:server": "wrangler d1 migrations apply crossboard --local && wrangler dev --port 8787",
+    "db:migrate": "wrangler d1 migrations apply crossboard --remote",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "oxlint",

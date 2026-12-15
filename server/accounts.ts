@@ -1,0 +1,329 @@
+// Accounts: sign up, sign in and out, change the password, delete the
+// account; and the public profiles and saved games. Everything lives in D1.
+//
+// Passwords never reach the server. The page stretches them with PBKDF2
+// (300,000 rounds, salted with the account name) and sends the result, the
+// "key". The server keeps only SHA-256 of a random salt and that key, so a
+// leaked database is as slow to crack as one hashed slowly on the server,
+// while the server stays within its CPU allowance.
+import { type Color, type GameState, type Result, colorsOf, isMode } from '../src/engine/index.ts'
+import {
+  ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type Level, type Me, type Profile, type SavedGame, type SavedPlayer,
+} from '../src/protocol.ts'
+import type { Env } from './index.ts'
+
+const SESSION_MS = 180 * 24 * 3600_000
+const MAX_FAILS = 10
+const LOCK_MS = 15 * 60_000
+const PAGE = 30
+const MAX_BODY = 4096
+
+export interface User {
+  id: string
+  name: string
+}
+
+// --- small helpers ---
+
+const hex = (b: ArrayBuffer | Uint8Array) => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
+const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
+
+function base64url(b: Uint8Array): string {
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function sha256(...parts: string[]): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join(''))))
+}
+
+/** Compares two hashes without giving away, by timing, how much of them matched. */
+function sameHash(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+const ID_CHARS = 'abcdefghijkmnpqrstuvwxyz23456789'
+/** A random id of lower-case letters and digits (32 of them, so each byte maps evenly). */
+export const newId = (n = 12) => Array.from(random(n), b => ID_CHARS[b % 32]).join('')
+
+class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+const json = (data: unknown, status = 200) => Response.json(data, { status })
+
+async function body(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text()
+  if (text.length > MAX_BODY) throw new ApiError(413, 'Too much data.')
+  try {
+    const v = JSON.parse(text) as unknown
+    if (typeof v === 'object' && v !== null) return v as Record<string, unknown>
+  } catch {
+    // Falls through.
+  }
+  throw new ApiError(400, 'Bad request.')
+}
+
+function nameOf(v: unknown): string {
+  if (typeof v !== 'string' || !ACCOUNT_NAME_RE.test(v)) {
+    throw new ApiError(400, 'A name is 3 to 20 letters, digits, _ or -.')
+  }
+  return v
+}
+
+function keyOf(v: unknown): string {
+  if (typeof v !== 'string' || !KEY_RE.test(v)) throw new ApiError(400, 'Bad request.')
+  return v
+}
+
+const bearer = (req: Request) => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.get('Authorization') ?? '')?.[1] ?? null
+
+// --- sessions ---
+
+/** The signed-in user a session token belongs to, or null if it's unknown or expired. */
+export async function userOf(env: Env, token: unknown): Promise<User | null> {
+  if (typeof token !== 'string' || !KEY_RE.test(token)) return null
+  return await env.DB.prepare(
+    'SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?',
+  ).bind(await sha256(token), Date.now()).first<User>()
+}
+
+async function signedIn(req: Request, env: Env): Promise<User> {
+  const user = await userOf(env, bearer(req))
+  if (!user) throw new ApiError(401, 'Sign in first.')
+  return user
+}
+
+async function newSession(env: Env, userId: string): Promise<{ token: string; stmt: D1PreparedStatement }> {
+  const token = base64url(random(32))
+  const now = Date.now()
+  const stmt = env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
+    .bind(await sha256(token), userId, now, now + SESSION_MS)
+  return { token, stmt }
+}
+
+// --- passwords ---
+
+interface UserRow {
+  id: string
+  name: string
+  name_key: string
+  pass_hash: string
+  pass_salt: string
+  created: number
+}
+
+const minutes = (ms: number) => {
+  const m = Math.ceil(ms / 60_000)
+  return `${m} minute${m === 1 ? '' : 's'}`
+}
+
+/**
+ * Checks a password for a name, counting wrong ones: after ten in a row the
+ * name is locked for 15 minutes. Gives the account, or throws.
+ */
+async function checkPassword(env: Env, name: string, key: string, wrong = new ApiError(401, 'Wrong name or password.')): Promise<UserRow> {
+  const nameKey = name.toLowerCase()
+  const now = Date.now()
+  const lock = await env.DB.prepare('SELECT fails, locked_until FROM login_fails WHERE name_key = ?')
+    .bind(nameKey).first<{ fails: number; locked_until: number }>()
+  if (lock && lock.locked_until > now) {
+    throw new ApiError(429, `Too many wrong passwords. Try again in ${minutes(lock.locked_until - now)}.`)
+  }
+  const user = await env.DB.prepare('SELECT * FROM users WHERE name_key = ?').bind(nameKey).first<UserRow>()
+  if (user && sameHash(await sha256(user.pass_salt, key), user.pass_hash)) {
+    if (lock) await env.DB.prepare('DELETE FROM login_fails WHERE name_key = ?').bind(nameKey).run()
+    return user
+  }
+  if (!user) throw wrong
+  const fails = (lock?.fails ?? 0) + 1
+  const locked = fails >= MAX_FAILS
+  await env.DB.prepare(
+    `INSERT INTO login_fails (name_key, fails, locked_until) VALUES (?1, ?2, ?3)
+     ON CONFLICT (name_key) DO UPDATE SET fails = ?2, locked_until = ?3`,
+  ).bind(nameKey, locked ? 0 : fails, locked ? now + LOCK_MS : 0).run()
+  if (locked) throw new ApiError(429, `Too many wrong passwords. Try again in ${minutes(LOCK_MS)}.`)
+  throw wrong
+}
+
+const notYours = () => new ApiError(403, 'That isn’t your current password.')
+
+async function passwordColumns(key: string) {
+  const salt = hex(random(16))
+  return { salt, hash: await sha256(salt, key) }
+}
+
+// --- saved games ---
+
+interface PlayerRow {
+  name: string
+  user?: string
+  bot?: Level
+}
+
+/** Who sat where, for saving: a signed-in player's account, a guest's name, or a bot. */
+export interface SeatRecord {
+  name: string
+  user?: string
+  bot?: Level
+}
+
+/** Saves a finished game with at least one signed-in player, and lists it on their profiles. Gives its id. */
+export async function saveGame(env: Env, g: GameState, seats: (SeatRecord | null)[]): Promise<string> {
+  const id = newId()
+  const ended = Date.now()
+  const players: PlayerRow[] = colorsOf(g.mode).map(c => {
+    const s = seats[c]
+    return s?.bot ? { name: s.name, bot: s.bot } : s?.user ? { name: s.name, user: s.user } : { name: s?.name ?? '' }
+  })
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO games (id, mode, ended, clock, players, result, record) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, g.mode, ended, g.clock ? JSON.stringify(g.clock) : null, JSON.stringify(players), JSON.stringify(g.result), JSON.stringify(g)),
+    ...players.flatMap((p, c) => (p.user
+      ? [env.DB.prepare('INSERT INTO game_players (game_id, user_id, color, ended) VALUES (?, ?, ?, ?)').bind(id, p.user, c, ended)]
+      : [])),
+  ])
+  return id
+}
+
+/** Players as shown: an account deleted since then shows as "Deleted player". */
+async function showPlayers(env: Env, rows: PlayerRow[][]): Promise<SavedPlayer[][]> {
+  const ids = [...new Set(rows.flat().flatMap(p => (p.user ? [p.user] : [])))]
+  const alive = new Set<string>()
+  if (ids.length) {
+    const found = await env.DB.prepare(`SELECT id FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all<{ id: string }>()
+    for (const r of found.results) alive.add(r.id)
+  }
+  return rows.map(ps => ps.map(p => {
+    if (p.bot) return { name: p.name, bot: p.bot }
+    if (!p.user) return { name: p.name }
+    return alive.has(p.user) ? { name: p.name, account: true } : { name: 'Deleted player', deleted: true }
+  }))
+}
+
+async function profile(env: Env, name: string, before: number): Promise<Profile> {
+  const user = await env.DB.prepare('SELECT id, name, created FROM users WHERE name_key = ?')
+    .bind(name.toLowerCase()).first<{ id: string; name: string; created: number }>()
+  if (!user) throw new ApiError(404, 'There’s no player by that name.')
+  const rows = await env.DB.prepare(
+    `SELECT g.id, g.mode, g.ended, g.clock, g.players, g.result, p.color FROM game_players p JOIN games g ON g.id = p.game_id
+     WHERE p.user_id = ? AND p.ended < ? ORDER BY p.ended DESC LIMIT ?`,
+  ).bind(user.id, before, PAGE + 1).all<{ id: string; mode: string; ended: number; clock: string | null; players: string; result: string; color: number }>()
+  const list = rows.results.slice(0, PAGE)
+  const players = await showPlayers(env, list.map(r => JSON.parse(r.players) as PlayerRow[]))
+  const games: GameSummary[] = list.flatMap((r, i) => (isMode(r.mode)
+    ? [{
+      id: r.id, mode: r.mode, ended: r.ended, clock: r.clock ? JSON.parse(r.clock) : null,
+      players: players[i], result: JSON.parse(r.result) as Result, color: r.color as Color,
+    }]
+    : []))
+  return { name: user.name, created: user.created, games, more: rows.results.length > PAGE }
+}
+
+async function savedGame(env: Env, id: string): Promise<SavedGame> {
+  const row = await env.DB.prepare('SELECT id, ended, players, record FROM games WHERE id = ?')
+    .bind(id).first<{ id: string; ended: number; players: string; record: string }>()
+  if (!row) throw new ApiError(404, 'There’s no saved game with that link.')
+  const [players] = await showPlayers(env, [JSON.parse(row.players) as PlayerRow[]])
+  return { id: row.id, ended: row.ended, players, game: JSON.parse(row.record) as GameState }
+}
+
+// --- routes ---
+
+/** Answers the account and saved-game requests; null for any other path. */
+export async function accounts(req: Request, env: Env, url: URL): Promise<Response | null> {
+  const path = url.pathname
+  const route = `${req.method} ${path}`
+  try {
+    if (route === 'POST /auth/signup') {
+      const b = await body(req)
+      const name = nameOf(b.name)
+      const { salt, hash } = await passwordColumns(keyOf(b.key))
+      const id = newId(16)
+      const created = Date.now()
+      const { token, stmt } = await newSession(env, id)
+      try {
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO users (id, name, name_key, pass_hash, pass_salt, created) VALUES (?, ?, ?, ?, ?, ?)')
+            .bind(id, name, name.toLowerCase(), hash, salt, created),
+          stmt,
+        ])
+      } catch (e) {
+        if (String(e).includes('UNIQUE')) throw new ApiError(409, 'That name is taken.')
+        throw e
+      }
+      return json({ token, me: { name, created } satisfies Me })
+    }
+
+    if (route === 'POST /auth/login') {
+      const b = await body(req)
+      const user = await checkPassword(env, nameOf(b.name), keyOf(b.key))
+      const { token, stmt } = await newSession(env, user.id)
+      await stmt.run()
+      return json({ token, me: { name: user.name, created: user.created } satisfies Me })
+    }
+
+    if (route === 'POST /auth/logout') {
+      const token = bearer(req)
+      if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run()
+      return new Response(null, { status: 204 })
+    }
+
+    if (route === 'GET /me') {
+      const user = await signedIn(req, env)
+      const row = await env.DB.prepare('SELECT created FROM users WHERE id = ?').bind(user.id).first<{ created: number }>()
+      return json({ name: user.name, created: row?.created ?? 0 } satisfies Me)
+    }
+
+    if (route === 'POST /me/password') {
+      const user = await signedIn(req, env)
+      const b = await body(req)
+      const next = keyOf(b.newKey)
+      await checkPassword(env, user.name, keyOf(b.key), notYours())
+      const { salt, hash } = await passwordColumns(next)
+      const token = bearer(req)!
+      // Other devices are signed out: whoever knew the old password is out too.
+      await env.DB.batch([
+        env.DB.prepare('UPDATE users SET pass_hash = ?, pass_salt = ? WHERE id = ?').bind(hash, salt, user.id),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, await sha256(token)),
+      ])
+      return new Response(null, { status: 204 })
+    }
+
+    if (route === 'DELETE /me') {
+      const user = await signedIn(req, env)
+      await checkPassword(env, user.name, keyOf((await body(req)).key), notYours())
+      // Their games stay, for the other players, showing "Deleted player".
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM game_players WHERE user_id = ?').bind(user.id),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+        env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
+      ])
+      return new Response(null, { status: 204 })
+    }
+
+    const u = /^\/users\/([^/]+)$/.exec(path)
+    if (u && req.method === 'GET') {
+      const name = decodeURIComponent(u[1])
+      if (!ACCOUNT_NAME_RE.test(name)) throw new ApiError(404, 'There’s no player by that name.')
+      const before = Number(url.searchParams.get('before'))
+      return json(await profile(env, name, Number.isFinite(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER))
+    }
+
+    const g = /^\/games\/([^/]+)$/.exec(path)
+    if (g && req.method === 'GET') {
+      if (!GAME_ID_RE.test(g[1])) throw new ApiError(404, 'There’s no saved game with that link.')
+      return json(await savedGame(env, g[1]))
+    }
+  } catch (e) {
+    if (e instanceof ApiError) return json({ error: e.message }, e.status)
+    throw e
+  }
+  return null
+}

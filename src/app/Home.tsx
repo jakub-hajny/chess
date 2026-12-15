@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { type Mode, geometry } from '../engine/index.ts'
 import { CODE_RE } from '../protocol.ts'
+import { AccountButton } from './Account.tsx'
+import { useAccount } from './account.ts'
 import { Board } from './Board.tsx'
 import { navigate } from './nav.ts'
 import { createRoom, setName, useRoom } from './net.ts'
@@ -35,6 +37,7 @@ const HERO_LABEL: Record<Mode, string> = {
 
 export function Home() {
   const name = useRoom(s => s.name)
+  const me = useAccount(s => s.me)
   const [mode, setMode] = useState<Mode>('ffa')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
@@ -61,6 +64,7 @@ export function Home() {
 
   return (
     <main className="home">
+      <div className="home-top"><AccountButton /></div>
       <section className="hero">
         <div className="hero-board">
           <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />
@@ -70,10 +74,14 @@ export function Home() {
           <p className="lede">Chess for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
 
           <form className="card" onSubmit={create}>
-            <label className="field">
-              <span>Your name</span>
-              <input value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub" onChange={e => setName(e.target.value)} />
-            </label>
+            {me ? (
+              <p className="muted">You play as <strong>{me.name}</strong>.</p>
+            ) : (
+              <label className="field">
+                <span>Your name</span>
+                <input value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub" onChange={e => setName(e.target.value)} />
+              </label>
+            )}
             <ModePicker mode={mode} onChange={setMode} />
             <button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create a game'}</button>
           </form>

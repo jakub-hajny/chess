@@ -3,7 +3,9 @@
     { "source": "/g/:code", "destination": "/index.html" },
     { "source": "/analysis", "destination": "/index.html" },
     { "source": "/local", "destination": "/index.html" },
-    { "source": "/clock", "destination": "/index.html" }
+    { "source": "/clock", "destination": "/index.html" },
+    { "source": "/u/:name", "destination": "/index.html" },
+    { "source": "/game/:id", "destination": "/index.html" }
   ],
   "headers": [
     {

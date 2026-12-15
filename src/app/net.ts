@@ -11,7 +11,7 @@ const SERVER = (
   (import.meta.env.VITE_SERVER_URL as string | undefined) ||
   (LOCAL ? `ws://${location.hostname}:8787` : 'wss://crossboard.jakubhajny.workers.dev')
 ).replace(/\/$/, '')
-const HTTP = SERVER.replace(/^ws/, 'http')
+export const HTTP = SERVER.replace(/^ws/, 'http')
 
 type Conn = 'connecting' | 'open' | 'retrying' | 'missing'
 
@@ -33,7 +33,7 @@ interface RoomStore {
   premove: Premove | null
 }
 
-const store = {
+export const store = {
   get: (k: string) => {
     try {
       return localStorage.getItem('crossboard:' + k)
@@ -115,7 +115,9 @@ function open(code: string) {
   let heard = false
   sock.onopen = () => {
     retries = 0
-    sock.send(JSON.stringify({ t: 'hello', token: store.get('seat:' + code) ?? undefined } satisfies ClientMsg))
+    sock.send(JSON.stringify({
+      t: 'hello', token: store.get('seat:' + code) ?? undefined, session: store.get('session') ?? undefined,
+    } satisfies ClientMsg))
   }
   sock.onmessage = e => {
     const m = JSON.parse(e.data as string) as ServerMsg
@@ -152,6 +154,17 @@ export function connect(code: string) {
   disconnect()
   retries = 0
   useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null, premove: null })
+  open(code)
+}
+
+/** Connects again, keeping what's on screen: after signing in or out, so the room knows who this is. */
+export function reconnect() {
+  const { code } = useRoom.getState()
+  if (!code || !ws) return
+  const sock = ws
+  ws = null
+  sock.close()
+  clearTimeout(retryTimer)
   open(code)
 }
 

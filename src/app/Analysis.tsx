@@ -9,6 +9,7 @@ import {
   applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, scored, spawnPiece, statesOf, toPgn, toSan,
 } from '../engine/index.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
+import { AccountButton } from './Account.tsx'
 import { Board } from './Board.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { EvalGraph } from './EvalGraph.tsx'
@@ -93,7 +94,8 @@ export default function Analysis() {
   return <AnalysisView stored={stored} />
 }
 
-function AnalysisView({ stored }: { stored: StoredGame }) {
+/** The analysis of a finished game. `intro` goes at the top of the side panel, and `title` in the header. */
+export function AnalysisView({ stored, intro, title = 'Game analysis' }: { stored: StoredGame; intro?: React.ReactNode; title?: string }) {
   const { game } = stored
   const mode = game.mode
   const G = geometry(mode)
@@ -283,7 +285,7 @@ function AnalysisView({ stored }: { stored: StoredGame }) {
     <main className="room analysis">
       <header className="bar">
         <a href="/" className="brand" onClick={e => { e.preventDefault(); navigate('/') }}>Crossboard</a>
-        <span className="muted">Game analysis</span>
+        <span className="muted">{title}</span>
         {stored.code && (
           <a href={`/g/${stored.code}`} onClick={e => { e.preventDefault(); navigate(`/g/${stored.code}`) }}>Back to the room</a>
         )}
@@ -291,6 +293,7 @@ function AnalysisView({ stored }: { stored: StoredGame }) {
           <a href={stored.back} onClick={e => { e.preventDefault(); navigate(stored.back!) }}>Back to your game</a>
         )}
         <button className="secondary small" onClick={() => setViewer(v => G.colors[(G.colors.indexOf(v) + 1) % n])}>Turn the board</button>
+        <AccountButton />
       </header>
 
       <div className="table">
@@ -320,6 +323,7 @@ function AnalysisView({ stored }: { stored: StoredGame }) {
         </div>
 
         <aside className="panel">
+          {intro}
           <Summary game={game} name={name} engine={engine} done={done} of={states.length} />
           <Position
             mode={mode} shown={shown} look={look} name={name} line={line}

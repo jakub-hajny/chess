@@ -31,6 +31,16 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every board is d
 
 A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
 
+### Accounts
+
+Anyone can play as a guest. With an account (a name and a password, no email), you play under your account name and your finished games are kept on your profile at `/u/NAME`, each at its own lasting link `/game/ID` with the analysis.
+
+- **Database:** Cloudflare D1, bound as `DB`. The tables are in `migrations/`. The account endpoints are in `server/accounts.ts`.
+- **Passwords never reach the server.** The page stretches the password with PBKDF2 (300,000 rounds of SHA-256, salted with the site and the account name) and sends only the result. The server stores SHA-256 of that result with a random salt per account. This keeps password hashing slow for anyone with a copy of the database, while the server stays within the free plan's CPU allowance.
+- **Rules:** names are 3 to 20 letters, digits, `_` or `-`, unique whatever their case, and can't be changed (the password stretching depends on them). Passwords are at least 8 characters. Ten wrong passwords in a row lock the name for 15 minutes. There's no password reset, as there's no email.
+- **Sessions** last 180 days. The page keeps the token in localStorage and sends it as an `Authorization` header, and to rooms when joining. Changing the password signs out every other device. Deleting an account keeps its games for the other players, showing "Deleted player".
+- One account sits in one seat per room; signing in on another device takes you back to your seat.
+
 ## Develop
 
 ```bash
@@ -41,7 +51,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. This runs the page (Vite) and the game server (`wrangler dev` on port 8787) together.
+Open http://localhost:5173. This runs the page (Vite) and the game server (`wrangler dev` on port 8787) together, with a local copy of the database in `.wrangler/` that it sets up on start.
 
 To play all four seats on one computer, use a different name for each tab so each has its own storage: `red.localhost:5173`, `blue.localhost:5173`, `yellow.localhost:5173`, `green.localhost:5173`.
 
@@ -53,11 +63,11 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode. It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode and try out accounts, with a database of their own in `.wrangler/e2e`. It needs Google Chrome installed.
 
 ## Deploy
 
-You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/` or `src/engine/` changes.
+You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/` or `src/engine/` changes, and `npm run db:migrate` first whenever `migrations/` gains a file.
 
 ### 1. GitHub
 
@@ -72,7 +82,19 @@ The code is at https://github.com/jakub-hajny/chess (`origin`, branch `main`).
    npx wrangler login
    ```
 
-3. Deploy the server:
+3. Create the database for accounts:
+
+   ```bash
+   npx wrangler d1 create crossboard
+   ```
+
+   Copy the `database_id` it prints into `wrangler.jsonc`, in place of the zeros. Then create the tables:
+
+   ```bash
+   npm run db:migrate
+   ```
+
+4. Deploy the server:
 
    ```bash
    npm run deploy:server
@@ -95,4 +117,4 @@ To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc
 
 ## Not in this version
 
-Chat, and accounts or ratings.
+Chat, and ratings.

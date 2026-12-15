@@ -2,7 +2,7 @@
 // room after every change, so a client that misses a message catches up on
 // the next one.
 import type { Level } from './ai/search.ts'
-import type { Clock, Color, GameState, Mode, Promo, SpawnCosts } from './engine/index.ts'
+import type { Clock, Color, GameState, Mode, Promo, Result, SpawnCosts } from './engine/index.ts'
 
 export type { Level } from './ai/search.ts'
 export const BOT_LEVELS: Level[] = ['easy', 'medium', 'hard']
@@ -13,6 +13,8 @@ export interface SeatView {
   name: string
   /** A bot's level; absent for a person. */
   bot?: Level
+  /** The name is a signed-in player's account name, not one typed in by a guest. */
+  account?: boolean
   online: boolean
   /** When the player's last connection dropped (server time), if they're offline. */
   awaySince: number | null
@@ -36,10 +38,13 @@ export interface RoomView {
   watchers: number
   /** The seated player whose page plays the bots' moves, or null if there are no bots or no one to run them. */
   botRunner: Color | null
+  /** Once a game with a signed-in player ends: where it's saved, at /game/ID. */
+  saved: string | null
 }
 
 export type ClientMsg =
-  | { t: 'hello'; token?: string }
+  // token: this browser's seat in the room. session: who is signed in, if anyone.
+  | { t: 'hello'; token?: string; session?: string }
   | { t: 'sit'; seat: Color; name: string }
   | { t: 'stand' }
   | { t: 'mode'; mode: Mode }
@@ -96,3 +101,53 @@ export const isClock = (v: unknown): v is Clock => {
     c.base >= CLOCK_LIMITS.base[0] && c.base <= CLOCK_LIMITS.base[1] && c.inc >= CLOCK_LIMITS.inc[0] && c.inc <= CLOCK_LIMITS.inc[1]
 }
 export const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/
+
+// --- Accounts ---
+
+/** Account names: 3 to 20 letters, digits, _ or -. They can't be changed, as passwords are stretched with them. */
+export const ACCOUNT_NAME_RE = /^[A-Za-z0-9_-]{3,20}$/
+export const PASSWORD_MIN = 8
+/** A password as the page sends it: stretched with PBKDF2, 32 bytes in base64url. */
+export const KEY_RE = /^[A-Za-z0-9_-]{43}$/
+export const GAME_ID_RE = /^[a-z0-9]{12}$/
+
+export interface Me {
+  name: string
+  created: number
+}
+
+/** A player in a saved game, by color. */
+export interface SavedPlayer {
+  name: string
+  /** Signed in when the game was played, with an account that still exists. */
+  account?: boolean
+  /** Signed in then, and has since deleted the account. */
+  deleted?: boolean
+  bot?: Level
+}
+
+export interface GameSummary {
+  id: string
+  mode: Mode
+  ended: number
+  clock: Clock | null
+  players: SavedPlayer[]
+  result: Result
+  /** The profile owner's color in this game. */
+  color: Color
+}
+
+export interface Profile {
+  name: string
+  created: number
+  games: GameSummary[]
+  /** Older games to load, before the last one listed. */
+  more: boolean
+}
+
+export interface SavedGame {
+  id: string
+  ended: number
+  players: SavedPlayer[]
+  game: GameState
+}

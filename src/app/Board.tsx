@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, geometry } from '../engine/index.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceGlyph } from './pieces.tsx'
@@ -67,6 +67,11 @@ function viewOf(mode: Mode, viewer: Color): View {
   return view
 }
 
+/** Phones and tablets: a fingertip covers more than a small square. */
+const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+/** How far from a square's middle a touch still counts for it, in squares, when it lands just outside. */
+const REACH = 0.7
+
 /** True if (x, y) lies inside a convex outline. */
 function inside(p: Pt[], x: number, y: number): boolean {
   let sign = 0
@@ -105,23 +110,68 @@ export function Board({
   onCancel, label, arrows = [], upsideDown = null,
 }: Props) {
   const svg = useRef<SVGSVGElement>(null)
-  const press = useRef<{ s: number; x: number; y: number; dragging: boolean } | null>(null)
-  const [drag, setDrag] = useState<{ s: number; x: number; y: number } | null>(null)
+  const press = useRef<{ s: number; x: number; y: number; dragging: boolean; touch: boolean } | null>(null)
+  const [drag, setDrag] = useState<{ s: number; x: number; y: number; touch: boolean } | null>(null)
   const v = viewOf(mode, viewer)
   const { G } = v
 
-  const pointAt = (e: React.PointerEvent): [number, number] => {
+  const toBoard = (clientX: number, clientY: number): [number, number] => {
     const r = svg.current!.getBoundingClientRect()
-    return [((e.clientX - r.left) / r.width) * G.width, ((e.clientY - r.top) / r.height) * G.height]
+    return [((clientX - r.left) / r.width) * G.width, ((clientY - r.top) / r.height) * G.height]
   }
+  const pointAt = (e: React.PointerEvent) => toBoard(e.clientX, e.clientY)
   const squareAt = (x: number, y: number) => G.cells.find(s => inside(v.poly[s], x, y)) ?? -1
+  const targetSet = new Map(targets.map(m => [m.to, m]))
+  const piece = (s: number) => v.size[s]
+
+  /** The nearest of some squares to a point, if it's within reach. */
+  const nearest = (squares: number[], x: number, y: number) => {
+    let best = -1
+    let gap = Infinity
+    for (const s of squares) {
+      const d = Math.hypot(v.center[s][0] - x, v.center[s][1] - y) / piece(s)
+      if (d < gap) [best, gap] = [s, d]
+    }
+    return gap <= REACH ? best : -1
+  }
+
+  /**
+   * The square a press means. With a finger, one that lands just beside a
+   * square you can move to counts for it, then one beside your own piece.
+   */
+  const meant = (x: number, y: number, touch: boolean) => {
+    const s = squareAt(x, y)
+    if (!touch || targetSet.has(s) || (s >= 0 && canDrag?.(s))) return s
+    const t = nearest([...targetSet.keys()], x, y)
+    if (t >= 0) return t
+    const own = canDrag ? nearest(G.cells.filter(c => board[c] && canDrag(c)), x, y) : -1
+    return own >= 0 ? own : s
+  }
+
+  // A finger on one of your pieces drags it; anywhere else it scrolls the page as usual.
+  const grabbable = useRef<(clientX: number, clientY: number) => boolean>(() => false)
+  useEffect(() => {
+    grabbable.current = (cx, cy) => {
+      const s = squareAt(...toBoard(cx, cy))
+      return s >= 0 && !!canDrag?.(s)
+    }
+  })
+  useEffect(() => {
+    const el = svg.current
+    if (!el) return
+    const start = (e: TouchEvent) => {
+      if (e.touches.length === 1 && grabbable.current(e.touches[0].clientX, e.touches[0].clientY)) e.preventDefault()
+    }
+    el.addEventListener('touchstart', start, { passive: false })
+    return () => el.removeEventListener('touchstart', start)
+  }, [])
 
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return
     const [x, y] = pointAt(e)
     const s = squareAt(x, y)
     if (s < 0) return
-    press.current = { s, x, y, dragging: false }
+    press.current = { s, x, y, dragging: false, touch: e.pointerType !== 'mouse' }
     svg.current!.setPointerCapture(e.pointerId)
   }
 
@@ -134,7 +184,7 @@ export function Board({
       p.dragging = true
       onDragStart?.(p.s)
     }
-    setDrag({ s: p.s, x, y })
+    setDrag({ s: p.s, x, y, touch: p.touch })
   }
 
   const up = (e: React.PointerEvent) => {
@@ -142,7 +192,7 @@ export function Board({
     press.current = null
     setDrag(null)
     if (!p) return
-    const s = squareAt(...pointAt(e))
+    const s = meant(...pointAt(e), p.touch)
     if (p.dragging) {
       if (s >= 0 && s !== p.s) onDrop?.(p.s, s)
     } else if (s >= 0) onSquare?.(s)
@@ -153,10 +203,10 @@ export function Board({
     setDrag(null)
   }
 
-  const targetSet = new Map(targets.map(m => [m.to, m]))
   const zone = promoFor === null ? [] : G.cells.filter(s => G.pawn[promoFor]?.promotes[s])
   const inZone = new Set(zone)
-  const piece = (s: number) => v.size[s]
+  // Where a dragged piece would land: marked, as a finger hides it.
+  const landing = drag?.touch ? meant(drag.x, drag.y, true) : -1
 
   return (
     <svg
@@ -220,7 +270,7 @@ export function Board({
         const size = piece(s)
         return board[s]
           ? <circle key={'t' + s} cx={x} cy={y} r={0.44 * size} fill="none" stroke="var(--hint)" strokeWidth={0.08 * size} pointerEvents="none" />
-          : <circle key={'t' + s} cx={x} cy={y} r={0.15 * size} fill="var(--hint)" pointerEvents="none" />
+          : <circle key={'t' + s} cx={x} cy={y} r={(COARSE ? 0.19 : 0.15) * size} fill="var(--hint)" pointerEvents="none" />
       })}
       {arrows.map(a => (
         <g key={`a${a.from}:${a.to}`} className="arrow" data-from={a.from} data-to={a.to} pointerEvents="none">
@@ -230,9 +280,16 @@ export function Board({
                 stroke="var(--outline)" strokeWidth="0.035" strokeLinejoin="round" opacity={0.82} />}
         </g>
       ))}
-      {drag && board[drag.s] && (
-        <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
-          x={drag.x - 0.5} y={drag.y - 0.6} />
+      {landing >= 0 && landing !== drag?.s && (
+        <polygon points={shrink(v.poly[landing], v.center[landing], 0.92)} fill="none" stroke="var(--select)" strokeWidth="0.1"
+          strokeLinejoin="round" pointerEvents="none" />
+      )}
+      {drag && board[drag.s] && (drag.touch
+        // Under a finger, the piece is drawn bigger and above it, where you can see it.
+        ? <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
+            x={drag.x - 0.8 * piece(drag.s)} y={drag.y - 2.1 * piece(drag.s)} size={1.6 * piece(drag.s)} />
+        : <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
+            x={drag.x - 0.5} y={drag.y - 0.6} />
       )}
       <defs>
         <pattern id="premove" width="0.3" height="0.3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">

@@ -1,11 +1,14 @@
 import { isMode } from '../src/engine/index.ts'
 import { CODE_RE } from '../src/protocol.ts'
+import { accounts } from './accounts.ts'
 import type { GameRoom } from './room.ts'
 
 export { GameRoom } from './room.ts'
 
 export interface Env {
   ROOMS: DurableObjectNamespace<GameRoom>
+  /** Accounts, sign-in sessions and saved games. */
+  DB: D1Database
   /** Comma-separated sites allowed to open games, e.g. https://chess.jakubhajny.cz */
   ALLOWED_ORIGINS: string
 }
@@ -30,8 +33,8 @@ function withCors(res: Response, origin: string | null): Response {
   if (!origin) return res
   const out = new Response(res.body, res)
   out.headers.set('Access-Control-Allow-Origin', origin)
-  out.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  out.headers.set('Access-Control-Allow-Headers', 'Content-Type')
+  out.headers.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+  out.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
   out.headers.set('Vary', 'Origin')
   return out
 }
@@ -62,6 +65,9 @@ export default {
       const res = await env.ROOMS.get(env.ROOMS.idFromName(room[1])).fetch(req)
       return room[2] ? res : withCors(res, origin)
     }
+
+    const api = await accounts(req, env, url)
+    if (api) return withCors(api, origin)
 
     if (url.pathname === '/') return new Response('Crossboard game server is running.\n')
     return new Response('Not found', { status: 404 })
