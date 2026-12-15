@@ -8,7 +8,7 @@ import { loadSavedGame, useAccount } from './account.ts'
 import { AnalysisView } from './Analysis.tsx'
 import { type StoredGame, loadGame, storeGame } from './analysisStore.ts'
 import { BotIcon } from './BotPicker.tsx'
-import { MODE_TITLE, dateText } from './layout.ts'
+import { MODE_TITLE, dateText, signedChange } from './layout.ts'
 import { Header } from './Profile.tsx'
 import { clockLong } from './time.ts'
 
@@ -53,7 +53,7 @@ function Intro({ saved }: { saved: SavedData }) {
   return (
     <div className="card saved-intro">
       <p className="muted">
-        {MODE_TITLE[mode]} · {dateText(saved.ended)} · {game.clock ? clockLong(game.clock) : 'no clock'}
+        {MODE_TITLE[mode]}{players.some(p => p?.rating) ? ' · rated' : ''} · {dateText(saved.ended)} · {game.clock ? clockLong(game.clock) : 'no clock'}
       </p>
       <ul className="players">
         {colorsOf(mode).map(c => {
@@ -62,6 +62,14 @@ function Intro({ saved }: { saved: SavedData }) {
             <li key={c}>
               <span className="muted">{colorName(mode, c)}</span>{' '}
               {p?.account ? <><ProfileLink name={p.name} /><AccountMark /></> : p?.bot ? <>{p.name} <BotIcon /></> : (p?.name || 'Someone')}
+              {p?.rating && (
+                <span className="saved-rating">
+                  {' '}{p.rating[1]}{' '}
+                  <span className={p.rating[1] > p.rating[0] ? 'up' : p.rating[1] < p.rating[0] ? 'down' : ''}>
+                    ({signedChange(p.rating[1] - p.rating[0])})
+                  </span>
+                </span>
+              )}
             </li>
           )
         })}

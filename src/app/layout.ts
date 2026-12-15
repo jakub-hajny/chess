@@ -26,3 +26,6 @@ export const MODE_LINE: Record<Mode, string> = {
 export const MODE_TITLE: Record<Mode, string> = { ffa: 'Free-for-all', teams: '2v2 teams', duel: '1v1', tri: '3 players' }
 
 export const dateText = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+
+/** A rating change as shown: +12, −9 (with a true minus sign) or ±0. */
+export const signedChange = (d: number) => (d > 0 ? `+${d}` : d < 0 ? `\u2212${-d}` : '\u00b10')

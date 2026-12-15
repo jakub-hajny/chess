@@ -12,7 +12,7 @@ import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { storeGame } from './analysisStore.ts'
-import { BOARD_LABEL, MODE_LINE, listNames, placeOf } from './layout.ts'
+import { BOARD_LABEL, MODE_LINE, listNames, placeOf, signedChange } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker } from './Home.tsx'
 import { navigate } from './nav.ts'
@@ -288,6 +288,12 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
     )
   }
 
+  const strip = place.includes('strip')
+  const rating = s.rating !== undefined && (
+    <span className="prating" title={s.provisional ? 'Rating, provisional: under 20 rated games' : 'Rating'}>
+      {s.rating}{s.provisional ? '?' : ''}
+    </span>
+  )
   const out = game && snap && !snap.active[color] ? game.out[color] : null
   const toMove = snap?.turn === color
   const timed = !!game?.clock
@@ -306,10 +312,14 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
       <span className="pcolor">
         {s.bot ? <BotIcon /> : <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />}
         <span className={`pclabel${seat === color ? ' me' : ''}`} title={name}>{seat === color ? 'You' : name}</span>
-        {s.account && seat !== color && <AccountMark />}
+        {/* Corner cards have no room beside the name: the rating goes up here, in place of the account mark. */}
+        {!strip && rating}
+        {s.account && seat !== color && !(rating && !strip) && <AccountMark />}
         {timed && scored(mode) && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
-      <span className="pname" title={s.name}>{s.name}</span>
+      {strip && rating ? (
+        <span className="pname rated" title={s.name}><span className="pn">{s.name}</span>{rating}</span>
+      ) : <span className="pname" title={s.name}>{s.name}</span>}
       {!timed && game && scored(mode) && snap && <span className="score">{snap.scores[color]}</span>}
       {timed && <ClockFace game={game} color={color} />}
       {status && <span className="pstatus">{status}</span>}
@@ -357,6 +367,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
               onChange={e => setName(e.target.value)} onBlur={rename} onKeyDown={e => e.key === 'Enter' && rename()} />
           </label>
         )}
+        {seat === null && room.rated && !me && <p className="muted">This game is rated: sign in to take a seat.</p>}
         {seat === null
           ? <p className="muted">{room.mode === 'duel' ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
           : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
@@ -376,8 +387,13 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
       </div>
 
       <div className="card">
+        <h3>Rating</h3>
+        <RatedPicker room={room} seat={seat} signedIn={!!me} />
+      </div>
+
+      <div className="card">
         <h3>Bots</h3>
-        <BotPicker room={room} seat={seat} />
+        {room.rated ? <p className="muted">Bots don’t play rated games.</p> : <BotPicker room={room} seat={seat} />}
       </div>
 
       <div className="card">
@@ -397,6 +413,36 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <ClockPicker clock={room.clock} onChange={c => (seat === null ? showError('Take a seat to change the time.') : send({ t: 'clock', clock: c }))} />
       </div>
 
+    </>
+  )
+}
+
+/** Lobby setting: whether the game changes the players' ratings. */
+function RatedPicker({ room, seat, signedIn }: { room: RoomView; seat: Color | null; signedIn: boolean }) {
+  const taken = room.seats.slice(0, colorsOf(room.mode).length).filter(s => s !== null)
+  const blocked = taken.some(s => s.bot) ? 'Remove the bots first: they don’t play rated games.'
+    : taken.some(s => !s.account) ? 'Everyone at the board must be signed in: there’s a guest seated.'
+      : null
+  const pick = (on: boolean) => {
+    if (seat === null) return showError('Take a seat to change this.')
+    if (on && blocked) return showError(blocked)
+    send({ t: 'rated', on })
+  }
+  return (
+    <>
+      <div className="clocks two" role="radiogroup" aria-label="Rated game">
+        <button type="button" role="radio" aria-checked={!room.rated} className="mode" onClick={() => pick(false)}>
+          <strong>Unrated</strong>
+        </button>
+        <button type="button" role="radio" aria-checked={room.rated} className="mode" aria-disabled={!room.rated && !!blocked} onClick={() => pick(true)}>
+          <strong>Rated</strong>
+        </button>
+      </div>
+      <p className="muted">
+        {room.rated
+          ? 'The result changes everyone’s rating. Only signed-in players can sit, and no bots.'
+          : blocked ?? (signedIn ? 'Rated games change everyone’s rating. Everyone must be signed in, with no bots.' : 'Rated games are for signed-in players, with no bots.')}
+      </p>
     </>
   )
 }
@@ -449,8 +495,24 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
             <button className="link" onClick={() => setPremove(null)}>Cancel</button>
           </p>
         )}
+        {game.result && room.ratings && (
+          <ul className="rating-changes" aria-label="Rating changes">
+            {colorsOf(mode).map(c => {
+              const [before, after] = room.ratings![c]
+              const d = after - before
+              return (
+                <li key={c}>
+                  <span className="who">{seat === c ? 'You' : who(room, c)}</span>
+                  <span className="now">{after}</span>
+                  <span className={d > 0 ? 'up' : d < 0 ? 'down' : ''}>{signedChange(d)}</span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
         <p className="muted">
           {MODE_LINE[mode]}
+          {room.rated && ' · rated'}
           {game.clock ? ` · ${clockLong(game.clock)}` : ''}
           {seat !== null && game.mode === 'teams' && ` · your partner is ${who(room, partner(seat))}`}
         </p>

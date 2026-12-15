@@ -14,8 +14,9 @@ export default defineConfig({
   },
   webServer: [
     {
-      // A database of its own, so test accounts stay out of the one you develop with.
-      command: `npx wrangler d1 migrations apply crossboard --local --persist-to .wrangler/e2e && npx wrangler dev --port ${GAME_SERVER} --persist-to .wrangler/e2e`,
+      // A database of its own, so test accounts stay out of the one you develop with; fresh each run, so
+      // the leaderboard holds only this run's players.
+      command: `rm -rf .wrangler/e2e && npx wrangler d1 migrations apply crossboard --local --persist-to .wrangler/e2e && npx wrangler dev --port ${GAME_SERVER} --persist-to .wrangler/e2e`,
       url: `http://localhost:${GAME_SERVER}/`,
       reuseExistingServer: !process.env.CI,
     },

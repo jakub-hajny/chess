@@ -15,6 +15,9 @@ export interface SeatView {
   bot?: Level
   /** The name is a signed-in player's account name, not one typed in by a guest. */
   account?: boolean
+  /** A signed-in player's rating, and whether it's still provisional. */
+  rating?: number
+  provisional?: boolean
   online: boolean
   /** When the player's last connection dropped (server time), if they're offline. */
   awaySince: number | null
@@ -40,6 +43,10 @@ export interface RoomView {
   botRunner: Color | null
   /** Once a game with a signed-in player ends: where it's saved, at /game/ID. */
   saved: string | null
+  /** The game changes the players' ratings. Only signed-in players can sit, and no bots. */
+  rated: boolean
+  /** Once a rated game ends: each player's rating before and after it, by color. */
+  ratings: [number, number][] | null
 }
 
 export type ClientMsg =
@@ -61,6 +68,7 @@ export type ClientMsg =
   | { t: 'claim' }
   | { t: 'remove'; seat: Color }
   | { t: 'rematch' }
+  | { t: 'rated'; on: boolean }
 
 export type ServerMsg =
   | { t: 'state'; room: RoomView }
@@ -124,6 +132,8 @@ export interface SavedPlayer {
   /** Signed in then, and has since deleted the account. */
   deleted?: boolean
   bot?: Level
+  /** A rated game: the player's rating before and after it. */
+  rating?: [number, number]
 }
 
 export interface GameSummary {
@@ -137,9 +147,21 @@ export interface GameSummary {
   color: Color
 }
 
-export interface Profile {
+export interface RatingStats {
+  rating: number
+  peak: number
+  /** Rated games played; under PROVISIONAL_GAMES the rating is provisional. */
+  rated: number
+  wins: number
+  draws: number
+  losses: number
+}
+
+export interface Profile extends RatingStats {
   name: string
   created: number
+  /** The rating after each rated game, oldest first: up to the last 200. */
+  history: { ended: number; rating: number }[]
   games: GameSummary[]
   /** Older games to load, before the last one listed. */
   more: boolean
@@ -150,4 +172,10 @@ export interface SavedGame {
   ended: number
   players: SavedPlayer[]
   game: GameState
+}
+
+export interface LeaderboardEntry {
+  name: string
+  rating: number
+  games: number
 }

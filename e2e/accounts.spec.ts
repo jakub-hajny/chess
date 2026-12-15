@@ -31,8 +31,15 @@ async function guest(code: string, name: string) {
   await new Promise(resolve => (ws.onopen = resolve))
   ws.send(JSON.stringify({ t: 'hello' }))
   ws.send(JSON.stringify({ t: 'sit', seat: 1, name }))
+  const errors: string[] = []
+  ws.onmessage = e => {
+    const msg = JSON.parse(String(e.data)) as { t: string; msg?: string }
+    if (msg.t === 'error') errors.push(msg.msg!)
+  }
   return {
     move: (from: string, to: string) => ws.send(JSON.stringify({ t: 'move', from: parseSquare(from, 'duel'), to: parseSquare(to, 'duel') })),
+    send: (msg: object) => ws.send(JSON.stringify(msg)),
+    errors,
     close: () => ws.close(),
   }
 }
@@ -56,7 +63,8 @@ test('accounts: sign up, play under your name, and find the game on your profile
   await page.waitForURL(/\/g\/[A-Z2-9]{6}$/)
   const code = page.url().split('/').pop()!
   await page.getByRole('button', { name: 'White Sit here' }).click()
-  await expect(page.locator('.plate.strip:not(.top) .pname')).toHaveText(name)
+  await expect(page.locator('.plate.strip:not(.top) .pname .pn')).toHaveText(name)
+  await expect(page.locator('.plate.strip:not(.top) .prating')).toHaveText('1200?')
   // Others see the mark beside an account's name.
   const watcher = await newContextPage(browser)
   await watcher.goto(page.url())
@@ -164,4 +172,74 @@ test('accounts: names are unique whatever their case, and ten wrong passwords lo
   const right = await request.post(`${API}/auth/login`, { data: { name, key: key('right') } })
   expect(right.status()).toBe(429)
   expect(await right.json()).toEqual({ error: 'Too many wrong passwords. Try again in 15 minutes.' })
+})
+
+test('ratings: a rated 1v1 between two accounts moves both ratings and fills the leaderboard', async ({ browser }) => {
+  const [white, black] = [uniqueName('wit'), uniqueName('blk')]
+  const a = await newContextPage(browser)
+  await a.goto('/')
+  await signUp(a, white)
+  await a.getByRole('radio', { name: /^1v1/ }).click()
+  await a.getByRole('button', { name: 'Create a game' }).click()
+  await a.waitForURL(/\/g\/[A-Z2-9]{6}$/)
+  const code = a.url().split('/').pop()!
+  await a.getByRole('button', { name: 'White Sit here' }).click()
+  const rated = a.getByRole('radio', { name: 'Rated', exact: true })
+
+  // With a guest seated, the game can't be rated.
+  const gus = await guest(code, 'Gus')
+  await expect(a.locator('.plate.strip.top .pname')).toHaveText('Gus')
+  await expect(a.getByText('Everyone at the board must be signed in: there’s a guest seated.')).toBeVisible()
+  await expect(rated).toBeDisabled()
+  await expect(rated).toHaveAttribute('aria-checked', 'false')
+  gus.send({ t: 'stand' })
+  await expect(a.getByRole('button', { name: 'Black Sit here' })).toBeVisible()
+
+  // Rated: guests can't sit, and bots are off the menu.
+  await rated.click()
+  await expect(rated).toHaveAttribute('aria-checked', 'true')
+  await expect(a.getByText('Bots don’t play rated games.')).toBeVisible()
+  gus.send({ t: 'sit', seat: 1, name: 'Gus' })
+  await expect.poll(() => gus.errors).toContain('This game is rated: sign in to play.')
+  gus.close()
+
+  const b = await newContextPage(browser)
+  await b.goto('/')
+  await signUp(b, black)
+  await b.goto(`/g/${code}`)
+  await b.getByRole('button', { name: 'Black Sit here' }).click()
+  await expect(a.locator('.plate.strip.top .prating')).toHaveText('1200?')
+  await a.getByRole('button', { name: 'Start game' }).click()
+  await expect(a.getByText('1v1 · rated', { exact: false })).toBeVisible()
+
+  // Fool's mate: Black wins.
+  const move = async (page: Page, from: string, to: string) => {
+    await square(page, from).click()
+    await square(page, to).click()
+  }
+  await move(a, 'f2', 'f3')
+  await move(b, 'e7', 'e5')
+  await move(a, 'g2', 'g4')
+  await move(b, 'd8', 'h4')
+  const changes = a.getByRole('list', { name: 'Rating changes' })
+  await expect(changes).toContainText(`You1180\u221220`)
+  await expect(changes).toContainText(`${black}1220+20`)
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1180?')
+
+  // The winner's profile: rating, record, graph and the game's change.
+  await b.goto(`/u/${black}`)
+  const stats = b.locator('.stats')
+  await expect(stats).toContainText('Rating1220provisional')
+  await expect(stats).toContainText('Highest1220')
+  await expect(stats).toContainText('Rated games1')
+  await expect(stats).toContainText('Won, drawn, lost1 / 0 / 0')
+  await expect(b.getByRole('img', { name: /from 1200 to 1220/ })).toBeVisible()
+  await expect(b.locator('.game-list .outcome')).toHaveText('Won+20')
+
+  // The leaderboard, best first.
+  await b.goto('/leaderboard')
+  const rows = b.locator('table.leaders tbody tr')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText(`1${black}1220?1`)
+  await expect(rows.nth(1)).toContainText(`2${white}1180?1`)
 })

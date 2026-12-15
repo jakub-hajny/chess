@@ -408,8 +408,63 @@ dialog.sign-in p { margin: 0; font-size: 14px; }
   .board-col > .plate.strip, .board-col > .hnav, .board-col > .tryout { width: calc(var(--side) - 16px); }
   .bar { padding-inline: 12px; gap: 10px; }
 }
-/* Small boards: the corner cards drop the color's name, which their border already shows, to leave room for the player's. */
+/* Small boards: the corner cards drop the color's name (and "You"), which their border already shows, to leave room for the player's name and rating. */
 @container (max-width: 440px) {
   /* Kept for screen readers. */
-  .plate:not(.strip) .pclabel:not(.me) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .plate:not(.strip) .pclabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+
+/* Ratings */
+.pname.rated { display: flex; align-items: baseline; gap: 0.35em; }
+.pname.rated .pn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pcolor .prating { margin-inline-start: 0.4em; font-size: 0.9em; }
+.prating { flex: none; font-weight: 500; font-size: 0.8em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rating-changes { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.rating-changes li { display: grid; grid-template-columns: minmax(0, 1fr) 4.5em 3.5em; gap: 10px; }
+.rating-changes .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rating-changes .now, .rating-changes li > :last-child { text-align: end; font-variant-numeric: tabular-nums; }
+.rating-changes .now { font-weight: 600; }
+.up { color: #8fdc9c; }
+.down { color: #ffa39b; }
+.mode[aria-disabled='true'] { opacity: 0.5; }
+.outcome .change { display: block; font-weight: 500; font-size: 12px; opacity: 0.85; font-variant-numeric: tabular-nums; }
+.bar-link { margin-inline-start: auto; color: var(--muted); font-size: 14px; }
+.bar-link + .account-slot, .bar-link + * { margin-inline-start: 0; }
+.home-leaders { text-align: center; margin: 4px 0 0; }
+.saved-rating { font-variant-numeric: tabular-nums; }
+
+/* Profile: rating figures and graph */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.stats > div { background: var(--bg); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.stats dt { font-size: 13px; color: var(--muted); }
+.stats dd { margin: 2px 0 0; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.stats dd small { font-size: 12px; font-weight: 500; color: var(--muted); }
+.stats .wdl span { color: var(--muted); font-weight: 400; }
+@media (max-width: 520px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.rating-graph { margin: 4px 0 0; display: grid; gap: 6px; }
+.graph-box { position: relative; border-radius: 8px; touch-action: pan-y; }
+.graph-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.graph-box svg { display: block; }
+.graph-box .grid { stroke: var(--line); stroke-width: 1; }
+.graph-box .tick { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.graph-box .series { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.graph-box .crosshair { stroke: var(--muted); stroke-width: 1; }
+.graph-box .dot { fill: var(--accent); stroke: var(--bg2); stroke-width: 2; }
+.graph-box .end-label { fill: var(--ink); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.graph-tip {
+  position: absolute; transform: translate(-50%, calc(-100% - 10px)); pointer-events: none; white-space: nowrap;
+  background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; display: grid; justify-items: center;
+}
+.graph-tip.below { transform: translate(-50%, 10px); }
+.graph-tip strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+.graph-tip span { font-size: 12px; color: var(--muted); }
+.graph-table summary { cursor: pointer; color: var(--muted); font-size: 13px; width: fit-content; }
+.graph-table table, .leaders { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.graph-table table { margin-top: 6px; font-size: 14px; }
+.graph-table th, .graph-table td, .leaders th, .leaders td { text-align: start; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.graph-table th, .leaders th { color: var(--muted); font-weight: 500; font-size: 13px; }
+.leaders td:first-child, .leaders th:first-child { width: 2.5em; color: var(--muted); }
+.leaders td:nth-child(n + 3), .leaders th:nth-child(n + 3) { text-align: end; }
+.leaders td:nth-child(3) { font-weight: 700; }
+/* On a phone the page's own heading says what it is: the bar keeps room for the links. */
+@media (max-width: 520px) { .bar .page-title { display: none; } }

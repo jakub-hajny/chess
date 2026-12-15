@@ -103,6 +103,11 @@ export function Home() {
             </div>
             <p className="muted">Take turns on one phone or tablet, or use this one as a clock for a real board.</p>
           </div>
+
+          <p className="muted home-leaders">
+            <a href="/leaderboard" onClick={e => { e.preventDefault(); navigate('/leaderboard') }}>Leaderboard</a>: the top players
+            by rating, from rated games between signed-in players.
+          </p>
         </div>
       </section>
 

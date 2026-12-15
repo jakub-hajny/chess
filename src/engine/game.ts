@@ -128,6 +128,25 @@ function finishByScore(g: GameState, reason: string) {
   g.result = { winners: top.filter(c => stayed(c) === longest), reason }
 }
 
+/**
+ * Each player's place in a finished game, 0 for first: the winners, then (on
+ * the boards with points) by score, then by who stayed in the game longest.
+ * Players who can't be told apart share a place.
+ */
+export function standings(g: GameState): number[] {
+  const winners = g.result?.winners ?? []
+  const points = scored(g.mode)
+  const stayed = (c: Color) => (g.active[c] ? Infinity : g.out[c]!.ply)
+  const key = (c: Color) => [winners.includes(c) ? 1 : 0, points ? g.scores[c] : 0, points ? stayed(c) : 0]
+  const ahead = (a: Color, b: Color) => {
+    const [x, y] = [key(a), key(b)]
+    const i = x.findIndex((v, j) => v !== y[j])
+    return i >= 0 && x[i] > y[i]
+  }
+  const cs = colorsOf(g)
+  return cs.map(c => cs.filter(d => ahead(d, c)).length)
+}
+
 function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   if (!g.active[color]) return
   g.active[color] = false

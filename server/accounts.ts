@@ -6,9 +6,10 @@
 // "key". The server keeps only SHA-256 of a random salt and that key, so a
 // leaked database is as slow to crack as one hashed slowly on the server,
 // while the server stays within its CPU allowance.
-import { type Color, type GameState, type Result, colorsOf, isMode } from '../src/engine/index.ts'
+import { type Color, type GameState, RATING_FLOOR, type Rated, type Result, START_RATING, colorsOf, isMode, rate } from '../src/engine/index.ts'
 import {
-  ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type Level, type Me, type Profile, type SavedGame, type SavedPlayer,
+  ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type LeaderboardEntry, type Level, type Me, type Profile, type SavedGame,
+  type SavedPlayer,
 } from '../src/protocol.ts'
 import type { Env } from './index.ts'
 
@@ -17,6 +18,8 @@ const MAX_FAILS = 10
 const LOCK_MS = 15 * 60_000
 const PAGE = 30
 const MAX_BODY = 4096
+const HISTORY = 200
+const LEADERBOARD = 100
 
 export interface User {
   id: string
@@ -165,6 +168,8 @@ interface PlayerRow {
   name: string
   user?: string
   bot?: Level
+  /** A rated game: the rating before and after it. */
+  rating?: [number, number]
 }
 
 /** Who sat where, for saving: a signed-in player's account, a guest's name, or a bot. */
@@ -174,22 +179,52 @@ export interface SeatRecord {
   bot?: Level
 }
 
-/** Saves a finished game with at least one signed-in player, and lists it on their profiles. Gives its id. */
-export async function saveGame(env: Env, g: GameState, seats: (SeatRecord | null)[]): Promise<string> {
+/** A signed-in player's rating, and how many rated games they've played. */
+export async function ratingOf(env: Env, userId: string): Promise<Rated | null> {
+  const row = await env.DB.prepare('SELECT rating, rated_games FROM users WHERE id = ?').bind(userId).first<{ rating: number; rated_games: number }>()
+  return row && { rating: row.rating, games: row.rated_games }
+}
+
+/**
+ * Saves a finished game with at least one signed-in player, and lists it on
+ * their profiles. A rated game also moves every player's rating, in the same
+ * batch, so the game and the ratings are saved together or not at all. Gives
+ * the game's id, and for a rated game each player's rating before and after.
+ */
+export async function saveGame(env: Env, g: GameState, seats: (SeatRecord | null)[], rated: boolean): Promise<{ id: string; ratings: [number, number][] | null }> {
   const id = newId()
   const ended = Date.now()
-  const players: PlayerRow[] = colorsOf(g.mode).map(c => {
+  const colors = colorsOf(g.mode)
+  const users = colors.map(c => seats[c]?.user)
+  let ratings: [number, number][] | null = null
+  if (rated && users.every(u => u)) {
+    // Ratings as they are now, as the players may have finished other games meanwhile.
+    const rows = await env.DB.prepare(`SELECT id, rating, rated_games FROM users WHERE id IN (${users.map(() => '?').join(',')})`)
+      .bind(...users).all<{ id: string; rating: number; rated_games: number }>()
+    const by = new Map(rows.results.map(r => [r.id, { rating: r.rating, games: r.rated_games }]))
+    ratings = rate(g, users.map(u => by.get(u!) ?? { rating: START_RATING, games: 0 }))
+  }
+  const players: PlayerRow[] = colors.map(c => {
     const s = seats[c]
-    return s?.bot ? { name: s.name, bot: s.bot } : s?.user ? { name: s.name, user: s.user } : { name: s?.name ?? '' }
+    if (s?.bot) return { name: s.name, bot: s.bot }
+    if (!s?.user) return { name: s?.name ?? '' }
+    return ratings ? { name: s.name, user: s.user, rating: ratings[c] } : { name: s.name, user: s.user }
   })
+  const winners = g.result?.winners ?? []
   await env.DB.batch([
     env.DB.prepare('INSERT INTO games (id, mode, ended, clock, players, result, record) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(id, g.mode, ended, g.clock ? JSON.stringify(g.clock) : null, JSON.stringify(players), JSON.stringify(g.result), JSON.stringify(g)),
     ...players.flatMap((p, c) => (p.user
-      ? [env.DB.prepare('INSERT INTO game_players (game_id, user_id, color, ended) VALUES (?, ?, ?, ?)').bind(id, p.user, c, ended)]
+      ? [env.DB.prepare('INSERT INTO game_players (game_id, user_id, color, ended, rating) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, p.user, c, ended, p.rating?.[1] ?? null)]
       : [])),
+    // Changes are added to the rating as it is, so a game saved at the same moment elsewhere isn't lost.
+    ...(ratings ?? []).map(([before, after], c) => env.DB.prepare(
+      `UPDATE users SET rating = MAX(?2, rating + ?1), peak = MAX(peak, rating + ?1), rated_games = rated_games + 1,
+       wins = wins + ?3, draws = draws + ?4, losses = losses + ?5 WHERE id = ?6`,
+    ).bind(after - before, RATING_FLOOR, +winners.includes(c as Color), +!winners.length, +(!!winners.length && !winners.includes(c as Color)), users[c])),
   ])
-  return id
+  return { id, ratings }
 }
 
 /** Players as shown: an account deleted since then shows as "Deleted player". */
@@ -203,14 +238,21 @@ async function showPlayers(env: Env, rows: PlayerRow[][]): Promise<SavedPlayer[]
   return rows.map(ps => ps.map(p => {
     if (p.bot) return { name: p.name, bot: p.bot }
     if (!p.user) return { name: p.name }
-    return alive.has(p.user) ? { name: p.name, account: true } : { name: 'Deleted player', deleted: true }
+    const rating = p.rating ? { rating: p.rating } : {}
+    return alive.has(p.user) ? { name: p.name, account: true, ...rating } : { name: 'Deleted player', deleted: true, ...rating }
   }))
 }
 
 async function profile(env: Env, name: string, before: number): Promise<Profile> {
-  const user = await env.DB.prepare('SELECT id, name, created FROM users WHERE name_key = ?')
-    .bind(name.toLowerCase()).first<{ id: string; name: string; created: number }>()
+  const user = await env.DB.prepare(
+    'SELECT id, name, created, rating, peak, rated_games, wins, draws, losses FROM users WHERE name_key = ?',
+  ).bind(name.toLowerCase()).first<{
+    id: string; name: string; created: number; rating: number; peak: number; rated_games: number; wins: number; draws: number; losses: number
+  }>()
   if (!user) throw new ApiError(404, 'There’s no player by that name.')
+  const history = await env.DB.prepare(
+    'SELECT ended, rating FROM game_players WHERE user_id = ? AND rating IS NOT NULL ORDER BY ended DESC LIMIT ?',
+  ).bind(user.id, HISTORY).all<{ ended: number; rating: number }>()
   const rows = await env.DB.prepare(
     `SELECT g.id, g.mode, g.ended, g.clock, g.players, g.result, p.color FROM game_players p JOIN games g ON g.id = p.game_id
      WHERE p.user_id = ? AND p.ended < ? ORDER BY p.ended DESC LIMIT ?`,
@@ -223,7 +265,18 @@ async function profile(env: Env, name: string, before: number): Promise<Profile>
       players: players[i], result: JSON.parse(r.result) as Result, color: r.color as Color,
     }]
     : []))
-  return { name: user.name, created: user.created, games, more: rows.results.length > PAGE }
+  return {
+    name: user.name, created: user.created, games, more: rows.results.length > PAGE,
+    rating: user.rating, peak: user.peak, rated: user.rated_games, wins: user.wins, draws: user.draws, losses: user.losses,
+    history: history.results.reverse(),
+  }
+}
+
+async function leaderboard(env: Env): Promise<LeaderboardEntry[]> {
+  const rows = await env.DB.prepare(
+    'SELECT name, rating, rated_games FROM users WHERE rated_games > 0 ORDER BY rating DESC, rated_games DESC, name_key LIMIT ?',
+  ).bind(LEADERBOARD).all<{ name: string; rating: number; rated_games: number }>()
+  return rows.results.map(r => ({ name: r.name, rating: r.rating, games: r.rated_games }))
 }
 
 async function savedGame(env: Env, id: string): Promise<SavedGame> {
@@ -315,6 +368,8 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       const before = Number(url.searchParams.get('before'))
       return json(await profile(env, name, Number.isFinite(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER))
     }
+
+    if (route === 'GET /leaderboard') return json({ players: await leaderboard(env) })
 
     const g = /^\/games\/([^/]+)$/.exec(path)
     if (g && req.method === 'GET') {

@@ -1,14 +1,14 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError,
-  agreeEnd, applyMove, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign, scored,
-  spawnPiece,
+  PROVISIONAL_GAMES, agreeEnd, applyMove, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
+  scored, spawnPiece,
 } from '../src/engine/index.ts'
 import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
   isClock, isLevel, isSpawnCosts,
 } from '../src/protocol.ts'
-import { type User, saveGame, userOf } from './accounts.ts'
+import { type User, ratingOf, saveGame, userOf } from './accounts.ts'
 import type { Env } from './index.ts'
 
 interface Seat {
@@ -21,6 +21,9 @@ interface Seat {
   by?: string
   /** A signed-in player's account id. */
   user?: string
+  /** A signed-in player's rating, and their rated games so far. */
+  rating?: number
+  games?: number
 }
 
 interface Room {
@@ -35,6 +38,10 @@ interface Room {
   touched: number
   /** The finished game's id once it's saved to the players' profiles. */
   saved: string | null
+  /** Games here change the players' ratings: only signed-in players sit, and no bots. */
+  rated: boolean
+  /** Once a rated game is saved: each player's rating before and after it. */
+  ratings: [number, number][] | null
 }
 
 interface Tag {
@@ -65,6 +72,7 @@ export class GameRoom extends DurableObject<Env> {
       if (room && room.spawn === undefined) room.spawn = null
       if (room?.game && room.game.spawn === undefined) room.game.spawn = null
       if (room && room.saved === undefined) room.saved = null
+      if (room && room.rated === undefined) Object.assign(room, { rated: false, ratings: null })
       if (room?.game && room.game.since === undefined) {
         Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
       }
@@ -77,7 +85,7 @@ export class GameRoom extends DurableObject<Env> {
     if (this.room) return false
     this.room = {
       code, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
-      saved: null,
+      saved: null, rated: false, ratings: null,
     }
     await this.save()
     return true
@@ -170,7 +178,15 @@ export class GameRoom extends DurableObject<Env> {
     if (!r.seats.some(s => s?.user)) return
     this.saving = true
     try {
-      r.saved = await saveGame(this.env, r.game, r.seats)
+      const n = colorsOf(r.game.mode).length
+      const rated = r.rated && r.seats.slice(0, n).every(s => s?.user && !s.bot)
+      const { id, ratings } = await saveGame(this.env, r.game, r.seats, rated)
+      r.saved = id
+      r.ratings = ratings
+      ratings?.forEach(([, after], c) => {
+        const s = r.seats[c]
+        if (s) Object.assign(s, { rating: after, games: (s.games ?? 0) + 1 })
+      })
     } catch (e) {
       console.error('Could not save the game', e)
     } finally {
@@ -199,7 +215,8 @@ export class GameRoom extends DurableObject<Env> {
       seats: r.seats.map((s, i) => {
         if (!s) return null
         if (s.bot) return { name: s.name, bot: s.bot, online: runner !== null, awaySince: null }
-        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true } : {}) }
+        const rating = s.user && s.rating !== undefined ? { rating: s.rating, provisional: (s.games ?? 0) < PROVISIONAL_GAMES } : {}
+        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true, ...rating } : {}) }
       }),
       game: r.game,
       turnSince: r.turnSince,
@@ -207,6 +224,8 @@ export class GameRoom extends DurableObject<Env> {
       watchers: open.filter(ws => this.tag(ws).seat === null).length,
       botRunner: runner,
       saved: r.saved,
+      rated: r.rated,
+      ratings: r.ratings,
     }
   }
 
@@ -346,12 +365,15 @@ export class GameRoom extends DurableObject<Env> {
         break
       }
       case 'sit': {
+        const { user } = this.tag(ws)
+        // Looked up before anything else, as other messages can arrive while it's on its way.
+        const rated = user ? await ratingOf(this.env, user.id).catch(() => null) : null
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         if (!isSeat(r.mode, msg.seat)) return
-        const { user } = this.tag(ws)
         // A signed-in player sits under their account name; a guest under the name they typed.
         const name = user?.name ?? String(msg.name ?? '').trim().slice(0, NAME_MAX)
         if (!name) throw new Refused('Enter your name first.')
+        if (r.rated && !user) throw new Refused('This game is rated: sign in to play.')
         // One seat an account: sitting elsewhere, from any device, moves them.
         const own = user ? r.seats.findIndex(s => s?.user === user.id) : -1
         const mine = this.tag(ws).seat ?? (own >= 0 ? (own as Color) : null)
@@ -359,7 +381,9 @@ export class GameRoom extends DurableObject<Env> {
         const token = (mine !== null && r.seats[mine]?.token) || crypto.randomUUID()
         if (mine !== null) r.seats[mine] = null
         if (own >= 0) r.seats[own] = null
-        r.seats[msg.seat] = { name, token, awaySince: null, ...(user ? { user: user.id } : {}) }
+        r.seats[msg.seat] = {
+          name, token, awaySince: null, ...(user ? { user: user.id } : {}), ...(rated ? { rating: rated.rating, games: rated.games } : {}),
+        }
         for (const other of this.ctx.getWebSockets()) {
           const t = this.tag(other)
           if (other === ws || (user && t.user?.id === user.id) || (mine !== null && t.seat === mine)) this.place(other, msg.seat, token)
@@ -399,6 +423,7 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         const me = this.seated(ws)
         if (!isSeat(r.mode, msg.seat) || !isLevel(msg.level)) return
+        if (r.rated) throw new Refused('Bots don’t play rated games. Turn off Rated first.')
         const old = r.seats[msg.seat]
         if (old && !old.bot) throw new Refused('That seat is taken.')
         r.seats[msg.seat] = {
@@ -419,9 +444,11 @@ export class GameRoom extends DurableObject<Env> {
         const n = colorsOf(r.mode).length
         if (r.seats.slice(0, n).some(s => !s)) throw new Refused(`All ${n} seats must be taken.`)
         if (r.seats.slice(0, n).every(s => s?.bot)) throw new Refused('At least one person must play.')
+        if (r.rated && r.seats.slice(0, n).some(s => !s?.user || s.bot)) throw new Refused('Everyone must be signed in for a rated game.')
         r.phase = 'playing'
         r.game = null
         r.saved = null
+        r.ratings = null
         this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
         break
       }
@@ -473,6 +500,17 @@ export class GameRoom extends DurableObject<Env> {
         r.game = null
         r.turnSince = null
         r.saved = null
+        r.ratings = null
+        break
+      }
+      case 'rated': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (msg.on === true) {
+          if (r.seats.some(s => s?.bot)) throw new Refused('Bots don’t play rated games. Remove them first.')
+          if (r.seats.some(s => s && !s.user)) throw new Refused('Everyone at the board must be signed in for a rated game.')
+        }
+        r.rated = msg.on === true
         break
       }
       default:

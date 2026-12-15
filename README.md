@@ -41,6 +41,16 @@ Anyone can play as a guest. With an account (a name and a password, no email), y
 - **Sessions** last 180 days. The page keeps the token in localStorage and sends it as an `Authorization` header, and to rooms when joining. Changing the password signs out every other device. Deleting an account keeps its games for the other players, showing "Deleted player".
 - One account sits in one seat per room; signing in on another device takes you back to your seat.
 
+### Ratings
+
+One Elo rating for every mode, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit. The rules are in `src/engine/rating.ts`.
+
+- Everyone starts at 1200. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
+- **1v1:** ordinary Elo.
+- **2v2:** each side plays as the average of its two ratings, and both players move as their side did.
+- **Free-for-all and 3 players:** players are placed by the result (winners first, then by score, then by who stayed in longest), and every pair counts as a game between them. A player's change is K ÷ (players − 1) × the sum of (result − expected), so a four-player game moves a rating about as much as one 1v1 game.
+- When a rated game ends, the room saves the game and every player's new rating in one database batch. Profiles show the rating, the highest so far, won, drawn and lost, and a graph of the last 200 rated games. The top 100 are at `/leaderboard`.
+
 ## Develop
 
 ```bash
@@ -117,4 +127,4 @@ To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc
 
 ## Not in this version
 
-Chat, and ratings.
+Chat.
