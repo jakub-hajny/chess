@@ -1,5 +1,6 @@
 import { type Board, type Color, scored } from './board.ts'
-import { type GameState, MATE_POINTS, type MoveRecord, applyMove, newGame, removePlayer, spawnPiece } from './game.ts'
+import { checkersSetup } from './checkers.ts'
+import { type GameState, MATE_POINTS, type MoveRecord, applyMove, isCheckers, newGame, removePlayer, spawnPiece } from './game.ts'
 import { geometry } from './geometry.ts'
 import { type Promo, inCheck, kingSquare, playOnBoard } from './moves.ts'
 
@@ -34,7 +35,8 @@ export function isMating(g: GameState, i: number): boolean {
 export function replay(g: GameState): Snapshot[] {
   const G = geometry(g.mode)
   const COLORS = G.colors
-  let board = G.setup.slice()
+  const checkers = isCheckers(g)
+  let board = checkers ? checkersSetup(g.mode) : G.setup.slice()
   const scores = COLORS.map(() => 0)
   const snaps: Snapshot[] = []
 
@@ -42,7 +44,9 @@ export function replay(g: GameState): Snapshot[] {
     for (const c of COLORS) {
       const o = g.out[c]
       if (!o || o.ply !== ply) continue
-      if (g.mode !== 'duel') board = board.map(p => (p && p.c === c && !p.d ? { ...p, d: true } : p))
+      // Checkers: a player who's out leaves the board.
+      if (checkers && g.mode !== 'duel') board = board.map(p => (p && p.c === c ? null : p))
+      else if (g.mode !== 'duel') board = board.map(p => (p && p.c === c && !p.d ? { ...p, d: true } : p))
       if (scored(g.mode) && o.by !== undefined && (o.reason === 'checkmate' || o.reason === 'kingCaptured')) {
         scores[o.by] += MATE_POINTS
       }
@@ -60,14 +64,19 @@ export function replay(g: GameState): Snapshot[] {
       scores: [...scores],
       turn: ply < g.history.length ? g.history[ply].color : g.result ? null : g.turn,
       last: ply > 0 ? g.history[ply - 1] : null,
-      checked: COLORS.filter(c => pos.active[c] && inCheck(pos, c)).map(c => kingSquare(board, c)),
+      checked: checkers ? [] : COLORS.filter(c => pos.active[c] && inCheck(pos, c)).map(c => kingSquare(board, c)),
     })
   }
 
   knockOut(0)
   snap(0)
   g.history.forEach((m, i) => {
-    if (m.spawn) {
+    if (checkers) {
+      board = board.slice()
+      board[m.from] = null
+      for (const s of m.takes ?? []) board[s] = null
+      board[m.to] = { c: m.color, t: m.crowned ? 'K' : m.piece }
+    } else if (m.spawn) {
       board = board.slice()
       board[m.to] = { c: m.color, t: m.piece }
     } else {

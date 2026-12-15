@@ -2,10 +2,11 @@
 // room after every change, so a client that misses a message catches up on
 // the next one.
 import type { Level } from './ai/search.ts'
-import type { Clock, Color, GameState, Mode, Promo, Result, SpawnCosts } from './engine/index.ts'
+import type { Clock, Color, GameState, Mode, Promo, Result, SpawnCosts, Variant } from './engine/index.ts'
 
 export type { Level } from './ai/search.ts'
 export const BOT_LEVELS: Level[] = ['easy', 'medium', 'hard']
+export const isVariant = (v: unknown): v is Variant => v === 'chess' || v === 'checkers'
 export const isLevel = (v: unknown): v is Level => BOT_LEVELS.includes(v as Level)
 export const BOT_NAMES: Record<Level, string> = { easy: 'Easy bot', medium: 'Medium bot', hard: 'Hard bot' }
 
@@ -25,6 +26,8 @@ export interface SeatView {
 
 export interface RoomView {
   code: string
+  /** Chess or checkers, for the next game; the game itself says which it is. */
+  variant: Variant
   mode: Mode
   /** The time control for the next game, or null for no clock. */
   clock: Clock | null
@@ -62,13 +65,15 @@ export type ClientMsg =
   // `as`: the bot runner plays for a bot's seat.
   | { t: 'spawn'; piece: Promo; to: number; as?: Color }
   | { t: 'start' }
-  | { t: 'move'; from: number; to: number; promo?: Promo; as?: Color }
+  /** Checkers moves give the whole path: the piece's square, then every square it lands on. */
+  | { t: 'move'; from: number; to: number; promo?: Promo; as?: Color; path?: number[] }
   | { t: 'resign' }
   | { t: 'agree'; on: boolean; as?: Color }
   | { t: 'claim' }
   | { t: 'remove'; seat: Color }
   | { t: 'rematch' }
   | { t: 'rated'; on: boolean }
+  | { t: 'variant'; variant: Variant }
 
 export type ServerMsg =
   | { t: 'state'; room: RoomView }

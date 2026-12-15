@@ -8,6 +8,10 @@ export const BOARD_LABEL: Record<Mode, string> = {
   ffa: 'Four-player chess board', teams: 'Four-player chess board', duel: 'Chess board', tri: 'Six-sided board for three players',
 }
 
+export const CHECKERS_LABEL: Record<Mode, string> = {
+  ffa: 'Four-player checkers board', teams: 'Four-player checkers board', duel: 'Checkers board', tri: 'Six-sided checkers board for three players',
+}
+
 /** Where a player's name card goes, counted clockwise from the viewer: in the board's empty corners, or above and below it. */
 export function placeOf(mode: Mode, side: number): string {
   if (mode === 'duel') return side === 0 ? 'strip' : 'strip top'

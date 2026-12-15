@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { type Color, type Mode, legalMovesFrom } from '../engine/index.ts'
+import { type Color, type Mode, type Variant, legalMovesFrom } from '../engine/index.ts'
 import type { ClientMsg, RoomView, ServerMsg } from '../protocol.ts'
 
 /**
@@ -84,8 +84,8 @@ export function setName(name: string) {
   store.set('name', name.trim() || null)
 }
 
-export async function createRoom(mode: Mode): Promise<string> {
-  const res = await fetch(`${HTTP}/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) })
+export async function createRoom(mode: Mode, variant: Variant = 'chess'): Promise<string> {
+  const res = await fetch(`${HTTP}/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, variant }) })
   if (!res.ok) throw new Error(await res.text())
   return ((await res.json()) as { code: string }).code
 }

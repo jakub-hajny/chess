@@ -1,5 +1,5 @@
 import { isMode } from '../src/engine/index.ts'
-import { CODE_RE } from '../src/protocol.ts'
+import { CODE_RE, isVariant } from '../src/protocol.ts'
 import { accounts } from './accounts.ts'
 import type { GameRoom } from './room.ts'
 
@@ -47,11 +47,12 @@ export default {
     if (req.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }), origin)
 
     if (url.pathname === '/rooms' && req.method === 'POST') {
-      const body = (await req.json().catch(() => ({}))) as { mode?: unknown }
+      const body = (await req.json().catch(() => ({}))) as { mode?: unknown; variant?: unknown }
       const mode = isMode(body.mode) ? body.mode : 'ffa'
+      const variant = isVariant(body.variant) ? body.variant : 'chess'
       for (let i = 0; i < 5; i++) {
         const code = newCode()
-        if (await env.ROOMS.get(env.ROOMS.idFromName(code)).init(code, mode)) {
+        if (await env.ROOMS.get(env.ROOMS.idFromName(code)).init(code, mode, variant)) {
           return withCors(Response.json({ code }), origin)
         }
       }

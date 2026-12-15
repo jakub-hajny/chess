@@ -76,6 +76,8 @@ export interface Geometry {
   setup: Board
   /** Where each player may place a spawned piece: their first two rows. */
   spawnZone: number[][]
+  /** By color: the squares of their first three rows, nearest first (8 a row). Checkers men start on the dark ones. */
+  homeRows: number[][][]
   /** Square names: full (unique), short (as the move list shows it, beside the region dot on the six-sided board). */
   name: string[]
   short: string[]
@@ -217,6 +219,7 @@ function build(spec: Spec): Geometry {
   const castle: Castle[] = []
   const setup: Board = new Array(slots).fill(null)
   const spawnZone: number[][] = []
+  const homeRows: number[][][] = []
   for (const c of spec.colors) {
     const push = range.map(s => (isCell[s] ? spec.forward(c, s, beyond) : -1))
     const caps = range.map(s => {
@@ -248,6 +251,7 @@ function build(spec: Spec): Geometry {
       setup[spec.local(c, 1, spec.firstFile + i)] = { c, t: 'P' }
     })
     spawnZone[c] = [0, 1].flatMap(lr => BACK.map((_, i) => spec.local(c, lr, spec.firstFile + i)))
+    homeRows[c] = [0, 1, 2].map(lr => BACK.map((_, i) => spec.local(c, lr, spec.firstFile + i)))
   }
 
   const poly = range.map(s => corners[s] ?? [])
@@ -267,7 +271,7 @@ function build(spec: Spec): Geometry {
 
   return {
     kind: spec.kind, slots, cells, isCell, colors: spec.colors, names: spec.names, shade, nb,
-    rook, bishop, knight, king, pawn, castle, setup, spawnZone,
+    rook, bishop, knight, king, pawn, castle, setup, spawnZone, homeRows,
     name: range.map(s => (isCell[s] ? spec.name(s) : '')),
     short: range.map(s => (isCell[s] ? spec.short(s) : '')),
     file: range.map(s => (isCell[s] ? spec.file(s) : '')),

@@ -17,6 +17,9 @@ export const COLOR_NAMES = ['Red', 'Blue', 'Yellow', 'Green'] as const
 
 export type PieceType = 'P' | 'N' | 'B' | 'R' | 'Q' | 'K'
 
+/** Which game is played on the board. Checkers stores a man as 'P' and a king as 'K'. */
+export type Variant = 'chess' | 'checkers'
+
 /**
  * What kind of game: four players on the cross board, free-for-all or in
  * teams; ordinary chess for two (`duel`); or three players on the six-sided

@@ -1,12 +1,12 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
-  type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError,
-  PROVISIONAL_GAMES, agreeEnd, applyMove, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
+  type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
+  PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
   scored, spawnPiece,
 } from '../src/engine/index.ts'
 import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
-  isClock, isLevel, isSpawnCosts,
+  isClock, isLevel, isSpawnCosts, isVariant,
 } from '../src/protocol.ts'
 import { type User, ratingOf, saveGame, userOf } from './accounts.ts'
 import type { Env } from './index.ts'
@@ -28,6 +28,8 @@ interface Seat {
 
 interface Room {
   code: string
+  /** Chess or checkers, for the next game. */
+  variant: Variant
   mode: Mode
   clock: Clock | null
   spawn: SpawnCosts | null
@@ -73,6 +75,7 @@ export class GameRoom extends DurableObject<Env> {
       if (room?.game && room.game.spawn === undefined) room.game.spawn = null
       if (room && room.saved === undefined) room.saved = null
       if (room && room.rated === undefined) Object.assign(room, { rated: false, ratings: null })
+      if (room && room.variant === undefined) room.variant = 'chess'
       if (room?.game && room.game.since === undefined) {
         Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
       }
@@ -81,10 +84,10 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   /** Called once when the room is created. False if the code is already taken. */
-  async init(code: string, mode: Mode): Promise<boolean> {
+  async init(code: string, mode: Mode, variant: Variant = 'chess'): Promise<boolean> {
     if (this.room) return false
     this.room = {
-      code, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
+      code, variant, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
       saved: null, rated: false, ratings: null,
     }
     await this.save()
@@ -175,6 +178,8 @@ export class GameRoom extends DurableObject<Env> {
   private async record() {
     const r = this.room!
     if (r.phase !== 'playing' || !r.game?.result || r.saved !== null || this.saving) return
+    // Checkers games aren't kept: they're unrated, and the analysis is for chess.
+    if (isCheckers(r.game)) return
     if (!r.seats.some(s => s?.user)) return
     this.saving = true
     try {
@@ -208,6 +213,7 @@ export class GameRoom extends DurableObject<Env> {
     const runner = this.runner(except)
     return {
       code: r.code,
+      variant: r.variant,
       mode: r.mode,
       clock: r.clock,
       spawn: r.spawn,
@@ -423,6 +429,7 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         const me = this.seated(ws)
         if (!isSeat(r.mode, msg.seat) || !isLevel(msg.level)) return
+        if (r.variant === 'checkers') throw new Refused('There are no checkers bots yet.')
         if (r.rated) throw new Refused('Bots don’t play rated games. Turn off Rated first.')
         const old = r.seats[msg.seat]
         if (old && !old.bot) throw new Refused('That seat is taken.')
@@ -449,12 +456,18 @@ export class GameRoom extends DurableObject<Env> {
         r.game = null
         r.saved = null
         r.ratings = null
-        this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
+        this.setGame(r.variant === 'checkers' ? newCheckers(r.mode, r.clock, Date.now()) : newGame(r.mode, r.clock, Date.now(), r.spawn))
         break
       }
       case 'move': {
         const seat = this.actor(ws, msg.as)
         const g = this.playing()
+        if (isCheckers(g)) {
+          const path = msg.path
+          if (!Array.isArray(path) || path.length < 2 || path.length > 40 || !path.every(s => isSquareIndex(g.mode, s))) return
+          this.setGame(applyCheckersMove(g, seat, path, Date.now()))
+          break
+        }
         if (!isSquareIndex(g.mode, msg.from) || !isSquareIndex(g.mode, msg.to)) return
         const promo = PROMOS.find(p => p === msg.promo)
         this.setGame(applyMove(g, seat, { from: msg.from, to: msg.to, ...(promo ? { promo } : {}) }, Date.now()))
@@ -507,10 +520,22 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
         if (msg.on === true) {
+          if (r.variant === 'checkers') throw new Refused('Checkers games are unrated.')
           if (r.seats.some(s => s?.bot)) throw new Refused('Bots don’t play rated games. Remove them first.')
           if (r.seats.some(s => s && !s.user)) throw new Refused('Everyone at the board must be signed in for a rated game.')
         }
         r.rated = msg.on === true
+        break
+      }
+      case 'variant': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        this.seated(ws)
+        if (!isVariant(msg.variant)) return
+        if (msg.variant === 'checkers') {
+          if (r.seats.some(s => s?.bot)) throw new Refused('There are no checkers bots yet: remove the bots first.')
+          r.rated = false
+        }
+        r.variant = msg.variant
         break
       }
       default:

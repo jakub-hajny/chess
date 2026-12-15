@@ -55,9 +55,26 @@ const SHAPES: Record<PieceType, React.ReactNode> = {
   ),
 }
 
-/** A piece drawn into a size×size box at (x, y) of the board's SVG. */
-export function PieceGlyph({ t, fill, line, x, y, size = 1, faded }: {
-  t: PieceType; fill: string; line?: string; x: number; y: number; size?: number; faded?: boolean
+// Checkers pieces: a flat disc with a ridge, and the king with a crown on top.
+const DISC = (
+  <>
+    <circle cx="50" cy="54" r="38" />
+    <circle cx="50" cy="54" r="26" fill="none" />
+  </>
+)
+const CHECKERS: Partial<Record<PieceType, React.ReactNode>> = {
+  P: DISC,
+  K: (
+    <>
+      {DISC}
+      <path d="M32 66 28 40l12 10 10-16 10 16 12-10-4 26Z" fill="currentColor" stroke="none" />
+    </>
+  ),
+}
+
+/** A piece drawn into a size×size box at (x, y) of the board's SVG. Checkers men and kings are discs. */
+export function PieceGlyph({ t, fill, line, x, y, size = 1, faded, checkers }: {
+  t: PieceType; fill: string; line?: string; x: number; y: number; size?: number; faded?: boolean; checkers?: boolean
 }) {
   return (
     <g
@@ -71,16 +88,16 @@ export function PieceGlyph({ t, fill, line, x, y, size = 1, faded }: {
       opacity={faded ? 0.45 : 1}
       pointerEvents="none"
     >
-      {SHAPES[t]}
+      {checkers ? CHECKERS[t] : SHAPES[t]}
     </g>
   )
 }
 
 /** A piece as a standalone icon, for buttons and labels. */
-export function PieceIcon({ t, fill, line, size = 32 }: { t: PieceType; fill: string; line?: string; size?: number }) {
+export function PieceIcon({ t, fill, line, size = 32, checkers }: { t: PieceType; fill: string; line?: string; size?: number; checkers?: boolean }) {
   return (
     <svg viewBox="0 0 1 1" width={size} height={size} aria-hidden="true">
-      <PieceGlyph t={t} fill={fill} line={line} x={0} y={0} />
+      <PieceGlyph t={t} fill={fill} line={line} x={0} y={0} checkers={checkers} />
     </svg>
   )
 }

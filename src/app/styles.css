@@ -250,6 +250,8 @@ button, a, [role='radio'] { touch-action: manipulation; }
   background: none; color: var(--ink); font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
 }
 .mv-m { display: flex; align-items: center; gap: 1px; max-width: 100%; overflow: hidden; }
+.mv-m.ck { flex-wrap: wrap; gap: 0; }
+.ck-from { display: inline-flex; align-items: center; gap: 1px; }
 .mv svg { flex: none; }
 .mv-t { font-size: 11px; line-height: 1.2; color: var(--muted); }
 .mv sup { font-size: 10px; color: var(--accent); margin-inline-start: 2px; }

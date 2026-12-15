@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type Mode, geometry } from '../engine/index.ts'
+import { type Mode, type Variant, checkersSetup, geometry } from '../engine/index.ts'
 import { CODE_RE } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { useAccount } from './account.ts'
@@ -15,10 +15,30 @@ const MODE_CARDS: [Mode, string, string][] = [
   ['tri', '3 players', 'Three armies on a six-sided board, points for captures and mates.'],
 ]
 
-export function ModePicker({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+const CHECKERS_CARDS: [Mode, string, string][] = [
+  ['ffa', 'Free-for-all', 'Four players on the cross board. The last one standing wins.'],
+  ['teams', '2v2 teams', 'Four players: Red & Yellow against Blue & Green.'],
+  ['duel', '1v1', 'Ordinary checkers for two, white against black.'],
+  ['tri', '3 players', 'Three players on a six-sided board. The last one standing wins.'],
+]
+
+/** Chess or checkers. */
+export function VariantPicker({ variant, onChange }: { variant: Variant; onChange: (v: Variant) => void }) {
+  return (
+    <div className="clocks two" role="radiogroup" aria-label="Game">
+      {(['chess', 'checkers'] as Variant[]).map(v => (
+        <button key={v} type="button" role="radio" aria-checked={variant === v} className="mode" onClick={() => onChange(v)}>
+          <strong>{v === 'chess' ? 'Chess' : 'Checkers'}</strong>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function ModePicker({ mode, onChange, variant = 'chess' }: { mode: Mode; onChange: (m: Mode) => void; variant?: Variant }) {
   return (
     <div className="modes" role="radiogroup" aria-label="Game mode">
-      {MODE_CARDS.map(([m, title, text]) => (
+      {(variant === 'checkers' ? CHECKERS_CARDS : MODE_CARDS).map(([m, title, text]) => (
         <button key={m} type="button" role="radio" aria-checked={mode === m} className="mode" onClick={() => onChange(m)}>
           <strong>{title}</strong>
           <span>{text}</span>
@@ -26,6 +46,13 @@ export function ModePicker({ mode, onChange }: { mode: Mode; onChange: (m: Mode)
       ))}
     </div>
   )
+}
+
+const HERO_BOARD: Record<Mode, string> = {
+  ffa: 'four players around a cross-shaped board',
+  teams: 'four players around a cross-shaped board',
+  duel: 'an ordinary board for two',
+  tri: 'three players on a six-sided board',
 }
 
 const HERO_LABEL: Record<Mode, string> = {
@@ -39,6 +66,7 @@ export function Home() {
   const name = useRoom(s => s.name)
   const me = useAccount(s => s.me)
   const [mode, setMode] = useState<Mode>('ffa')
+  const [variant, setVariant] = useState<Variant>('chess')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -48,7 +76,7 @@ export function Home() {
     setBusy(true)
     setError(null)
     try {
-      navigate(`/g/${await createRoom(mode)}`)
+      navigate(`/g/${await createRoom(mode, variant)}`)
     } catch {
       setError('Could not reach the game server. Try again in a moment.')
       setBusy(false)
@@ -67,11 +95,13 @@ export function Home() {
       <div className="home-top"><AccountButton /></div>
       <section className="hero">
         <div className="hero-board">
-          <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />
+          {variant === 'checkers'
+            ? <Board mode={mode} board={checkersSetup(mode)} viewer={0} label={`The starting position for checkers: ${HERO_BOARD[mode]}`} checkers />
+            : <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />}
         </div>
         <div className="hero-text">
           <h1>Crossboard</h1>
-          <p className="lede">Chess for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
+          <p className="lede">Chess and checkers for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
 
           <form className="card" onSubmit={create}>
             {me ? (
@@ -82,7 +112,8 @@ export function Home() {
                 <input value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub" onChange={e => setName(e.target.value)} />
               </label>
             )}
-            <ModePicker mode={mode} onChange={setMode} />
+            <VariantPicker variant={variant} onChange={setVariant} />
+            <ModePicker mode={mode} onChange={setMode} variant={variant} />
             <button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create a game'}</button>
           </form>
 

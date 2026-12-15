@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Color, type GameState, type Mode, type Promo, type Snapshot, PROMOS,
-  canClaimEnd, colorName, colorsOf, geometry, inCheck, kingSquare, legalMovesFrom, partner, premoveTargets, replay, scored,
-  spawnSquares, squareName,
+  type Board as BoardT, type CheckersMove, type Color, type GameState, type Mode, type Promo, type Snapshot, type Variant, PROMOS,
+  canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, geometry, inCheck, isCheckers, kingSquare, legalMovesFrom, partner,
+  premoveTargets, replay, scored, spawnSquares, squareName,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { AccountButton, AccountMark } from './Account.tsx'
@@ -12,9 +12,9 @@ import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { storeGame } from './analysisStore.ts'
-import { BOARD_LABEL, MODE_LINE, listNames, placeOf, signedChange } from './layout.ts'
+import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, listNames, placeOf, signedChange } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
-import { ModePicker } from './Home.tsx'
+import { ModePicker, VariantPicker } from './Home.tsx'
 import { navigate } from './nav.ts'
 import { connect, disconnect, send, setName, setPremove, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
@@ -34,6 +34,12 @@ function useNow(ticking: boolean) {
 
 /** The mode being played, or about to be. */
 const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
+/** Chess or checkers: the game being played, or about to be. */
+const variantOf = (room: RoomView): Variant => (room.game ? (isCheckers(room.game) ? 'checkers' : 'chess') : room.variant)
+
+/** Checkers moves that start along a path picked so far and go further. */
+const movesAlong = (moves: CheckersMove[], path: number[]) =>
+  moves.filter(m => m.path.length > path.length && path.every((s, i) => m.path[i] === s))
 const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
 export function Room({ code }: { code: string }) {
   useEffect(() => {
@@ -59,15 +65,18 @@ export function Room({ code }: { code: string }) {
   // A selected piece stays selected until you move, so you can pick one while others play.
   const position = `${room?.phase}:${game?.history.length}:${game?.turn}:${!!game?.result}`
   const yourMoves = `${room?.phase}:${!!game?.result}:${seat === null ? '' : game?.lastMoved[seat]}`
+  // In checkers, `hops` are the squares picked so far for a capture of several jumps.
   const [pick, setPick] = useState<{
-    at: string; mine: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null
-  }>({ at: '', mine: '', s: null, promo: null, spawn: null })
+    at: string; mine: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null; hops: number[]
+  }>({ at: '', mine: '', s: null, promo: null, spawn: null, hops: [] })
   const picked = pick.mine === yourMoves ? pick.s : null
   const promo = pick.at === position ? pick.promo : null
   const spawning = pick.at === position ? pick.spawn : null
-  const setSelected = (s: number | null) => setPick({ at: position, mine: yourMoves, s, promo: null, spawn: null })
-  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, mine: yourMoves, s: picked, promo: p, spawn: null })
-  const setSpawning = (t: Promo | null) => setPick({ at: position, mine: yourMoves, s: null, promo: null, spawn: t })
+  const hops = pick.at === position ? pick.hops : []
+  const setSelected = (s: number | null) => setPick({ at: position, mine: yourMoves, s, promo: null, spawn: null, hops: [] })
+  const setPromo = (p: { from: number; to: number } | null) => setPick({ at: position, mine: yourMoves, s: picked, promo: p, spawn: null, hops: [] })
+  const setSpawning = (t: Promo | null) => setPick({ at: position, mine: yourMoves, s: null, promo: null, spawn: t, hops: [] })
+  const setHops = (s: number, h: number[]) => setPick({ at: position, mine: yourMoves, s, promo: null, spawn: null, hops: h })
 
   // Looking back through the game: `view` is how many moves in, or null to follow the game live.
   const snaps = useMemo(() => (game ? replay(game) : null), [game])
@@ -88,7 +97,7 @@ export function Room({ code }: { code: string }) {
           return next >= total ? null : next
         })
       } else if (e.key === 'Escape') {
-        setPick(p => ({ ...p, s: null, promo: null, spawn: null }))
+        setPick(p => ({ ...p, s: null, promo: null, spawn: null, hops: [] }))
         setPremove(null)
       }
       else if (e.key === 'Home') setView(0)
@@ -114,9 +123,11 @@ export function Room({ code }: { code: string }) {
   }
 
   const mode = modeOf(room)
+  const variant = variantOf(room)
+  const checkers = variant === 'checkers'
   const G = geometry(mode)
   const shown = snaps?.[at] ?? null
-  const board = shown?.board ?? G.setup
+  const board = shown?.board ?? (checkers ? checkersSetup(mode) : G.setup)
   const viewer: Color = seat ?? 0
   const live = !!game && !game.result
   // An earlier position is for looking only.
@@ -126,15 +137,48 @@ export function Room({ code }: { code: string }) {
   const mine = (s: number) => (myTurn || waiting) && !!board[s] && !board[s]!.d && board[s]!.c === seat
   // The picked piece may have been taken since.
   const selected = picked !== null && mine(picked) ? picked : null
-  const premoveTo = waiting && selected != null ? premoveTargets(game, selected) : []
+  const premoveTo = waiting && selected != null && !checkers ? premoveTargets(game, selected) : []
   const spawnAt = myTurn && game.spawn ? spawnSquares(game, seat) : []
+
+  // Checkers: the moves on from the path picked so far, and the board as it would be along it.
+  const ckMoves = checkers && myTurn ? checkersMoves(game, seat) : []
+  const ckPath = selected == null ? [] : [selected, ...hops]
+  const ckNext = selected == null ? [] : movesAlong(ckMoves, ckPath)
+  let drawn: BoardT = board
+  if (hops.length && ckNext.length) {
+    drawn = board.slice()
+    drawn[ckPath.at(-1)!] = drawn[selected!]
+    drawn[selected!] = null
+    // Pieces taken so far stay until the move ends, greyed out.
+    for (const s of ckNext[0].takes.slice(0, hops.length)) drawn[s] = { ...drawn[s]!, d: true }
+  }
+
   const targets = spawning
     ? spawnAt.map(s => ({ from: s, to: s }))
     : selected == null ? []
+    : checkers ? [...new Set(ckNext.map(m => m.path[ckPath.length]))].map(to => ({ from: ckPath.at(-1)!, to }))
     : myTurn ? legalMovesFrom(game, selected) : premoveTo.map(to => ({ from: selected, to }))
   const lastMove = shown?.last
 
+  /** Checkers: go on from the path picked so far to square `to`. Once only one move is left, it's played. */
+  const tryCheckers = (path: number[], to: number) => {
+    const along = movesAlong(ckMoves, path)
+    const next = along.filter(m => m.path[path.length] === to)
+    // Clicking straight on where a move ends plays it, if no other move ends there.
+    const ends = along.filter(m => m.path.at(-1) === to)
+    const play = next.length === 1 ? next[0] : !next.length && ends.length === 1 ? ends[0] : null
+    if (play) {
+      send({ t: 'move', from: play.path[0], to: play.path.at(-1)!, path: play.path })
+      setSelected(null)
+      return true
+    }
+    if (!next.length) return false
+    setHops(path[0], [...path.slice(1), to])
+    return true
+  }
+
   const tryMove = (from: number, to: number) => {
+    if (checkers) return tryCheckers(selected === from ? ckPath : [from], to)
     if (!game || !myTurn) return false
     const options = legalMovesFrom(game, from).filter(m => m.to === to)
     if (!options.length) return false
@@ -164,6 +208,7 @@ export function Room({ code }: { code: string }) {
   }
 
   const onDrop = (from: number, to: number) => {
+    if (checkers) return void tryCheckers([from], to)
     if (tryMove(from, to)) return
     if (waiting && premoveTargets(game, from).includes(to)) {
       setPremove({ from, to })
@@ -208,10 +253,11 @@ export function Room({ code }: { code: string }) {
         <div className={`board-wrap ${G.kind}${past ? ' past' : ''}`}>
           <Board
             mode={mode}
-            label={BOARD_LABEL[mode]}
-            board={board}
+            label={checkers ? CHECKERS_LABEL[mode] : BOARD_LABEL[mode]}
+            board={drawn}
+            checkers={checkers}
             viewer={viewer}
-            selected={selected}
+            selected={checkers && selected != null ? ckPath.at(-1)! : selected}
             targets={targets}
             last={lastMove ? { from: lastMove.from, to: lastMove.to, color: lastMove.color } : null}
             checked={shown?.checked ?? []}
@@ -221,7 +267,7 @@ export function Room({ code }: { code: string }) {
               setSelected(null)
               setPremove(null)
             }}
-            canDrag={mine}
+            canDrag={s => mine(s) && !hops.length}
             onSquare={onSquare}
             onDragStart={s => setSelected(s)}
             onDrop={onDrop}
@@ -257,7 +303,7 @@ export function Room({ code }: { code: string }) {
             )}
           <details className="card">
             <summary>Rules</summary>
-            <Rules />
+            <Rules only={variant} />
           </details>
         </aside>
       </div>
@@ -275,6 +321,8 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   color: Color; place: string; seat: Color | null; onSit: (c: Color) => void
 }) {
   const mode = modeOf(room)
+  // Checkers has no points.
+  const points = scored(mode) && variantOf(room) === 'chess'
   const s = room.seats[color]
   const style = { '--pc': accentOf(mode, color) } as React.CSSProperties
   const name = colorName(mode, color)
@@ -289,7 +337,8 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   }
 
   const strip = place.includes('strip')
-  const rating = s.rating !== undefined && (
+  // Checkers games are unrated: no rating beside the name.
+  const rating = s.rating !== undefined && variantOf(room) === 'chess' && (
     <span className="prating" title={s.provisional ? 'Rating, provisional: under 20 rated games' : 'Rating'}>
       {s.rating}{s.provisional ? '?' : ''}
     </span>
@@ -315,12 +364,12 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
         {/* Corner cards have no room beside the name: the rating goes up here, in place of the account mark. */}
         {!strip && rating}
         {s.account && seat !== color && !(rating && !strip) && <AccountMark />}
-        {timed && scored(mode) && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
+        {timed && points && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
       {strip && rating ? (
         <span className="pname rated" title={s.name}><span className="pn">{s.name}</span>{rating}</span>
       ) : <span className="pname" title={s.name}>{s.name}</span>}
-      {!timed && game && scored(mode) && snap && <span className="score">{snap.scores[color]}</span>}
+      {!timed && game && points && snap && <span className="score">{snap.scores[color]}</span>}
       {timed && <ClockFace game={game} color={color} />}
       {status && <span className="pstatus">{status}</span>}
       {room.phase === 'lobby' && seat !== null && s.bot && (
@@ -350,6 +399,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   }
 
   const me = useAccount(s => s.me)
+  const checkers = room.variant === 'checkers'
   const rename = () => {
     if (seat !== null && name.trim() && name.trim() !== room.seats[seat]?.name) send({ t: 'sit', seat, name: name.trim() })
   }
@@ -359,7 +409,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
       <div className="card">
         <h2>{filled === n ? 'Everyone’s here' : `Waiting for players: ${filled} of ${n}`}</h2>
         {me ? (
-          <p>You play as <strong>{me.name}</strong>. Your finished games are kept on your profile.</p>
+          <p>You play as <strong>{me.name}</strong>.{checkers ? '' : ' Your finished games are kept on your profile.'}</p>
         ) : (
           <label className="field">
             <span>Your name</span>
@@ -387,21 +437,35 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
       </div>
 
       <div className="card">
-        <h3>Rating</h3>
-        <RatedPicker room={room} seat={seat} signedIn={!!me} />
+        <h3>Game</h3>
+        <VariantPicker variant={room.variant} onChange={v => {
+          if (seat === null) return showError('Take a seat to change the game.')
+          if (v === 'checkers' && room.seats.some(s => s?.bot)) return showError('There are no checkers bots yet: remove the bots first.')
+          send({ t: 'variant', variant: v })
+        }} />
+        {checkers && <p className="muted">Czech rules: taking is compulsory and kings fly. Checkers games are unrated.</p>}
       </div>
+
+      {!checkers && (
+        <div className="card">
+          <h3>Rating</h3>
+          <RatedPicker room={room} seat={seat} signedIn={!!me} />
+        </div>
+      )}
 
       <div className="card">
         <h3>Bots</h3>
-        {room.rated ? <p className="muted">Bots don’t play rated games.</p> : <BotPicker room={room} seat={seat} />}
+        {checkers ? <p className="muted">There are no checkers bots yet.</p>
+          : room.rated ? <p className="muted">Bots don’t play rated games.</p> : <BotPicker room={room} seat={seat} />}
       </div>
 
       <div className="card">
         <h3>Mode</h3>
-        <ModePicker mode={room.mode} onChange={m => (seat === null ? showError('Take a seat to change the mode.') : send({ t: 'mode', mode: m }))} />
+        <ModePicker mode={room.mode} variant={room.variant}
+          onChange={m => (seat === null ? showError('Take a seat to change the mode.') : send({ t: 'mode', mode: m }))} />
       </div>
 
-      {scored(room.mode) && (
+      {scored(room.mode) && !checkers && (
         <div className="card">
           <h3>Spawn pieces with points</h3>
           <SpawnPicker spawn={room.spawn} onChange={c => (seat === null ? showError('Take a seat to change this.') : send({ t: 'costs', spawn: c }))} />
@@ -461,6 +525,7 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
   const left = Math.ceil((AWAY_LIMIT_MS - waited) / 1000)
   const inGame = seat !== null && game.active[seat] && !game.result
   const mode = game.mode
+  const checkers = isCheckers(game)
   const agreed = colorsOf(mode).filter(c => game.active[c] && game.agreed[c]).length
   const stillIn = colorsOf(mode).filter(c => game.active[c]).length
 
@@ -476,7 +541,9 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
     detail = game.result.reason
   } else if (seat !== null && game.turn === seat) {
     headline = 'Your move'
-    if (inCheck(game, seat)) detail = 'You’re in check.'
+    if (checkers) {
+      if (checkersMoves(game, seat)[0]?.takes.length) detail = 'You must take.'
+    } else if (inCheck(game, seat)) detail = 'You’re in check.'
   } else {
     headline = `${who(room, game.turn)} to move`
     detail = colorName(mode, game.turn)
@@ -511,6 +578,7 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
           </ul>
         )}
         <p className="muted">
+          {checkers && 'Checkers · '}
           {MODE_LINE[mode]}
           {room.rated && ' · rated'}
           {game.clock ? ` · ${clockLong(game.clock)}` : ''}
@@ -556,7 +624,7 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
         </p>
       )}
 
-      {game.result && (
+      {game.result && !checkers && (
         <button className={seat === null ? 'primary' : 'secondary'} onClick={() => {
           storeGame({ game, names: colorsOf(mode).map(c => who(room, c)), code: room.code, seat })
           navigate('/analysis')

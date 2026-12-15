@@ -1,11 +1,12 @@
 import { type Board, type Color, type PieceType, scored } from './board.ts'
+import { checkersMoves, checkersSetup } from './checkers.ts'
 import { colorName, geometry } from './geometry.ts'
 import {
   type Mode, type Position, type Promo, PROMOS, attackersOf, inCheck, isAttacked, kingSquare, legalMoves,
   legalMovesFrom, opponents, partner, playOnBoard,
 } from './moves.ts'
 
-export type OutReason = 'checkmate' | 'stalemate' | 'kingCaptured' | 'resigned' | 'removed' | 'timeout'
+export type OutReason = 'checkmate' | 'stalemate' | 'kingCaptured' | 'resigned' | 'removed' | 'timeout' | 'noPieces' | 'noMoves'
 
 /** A time control: each player's starting time, and the time added after each of their moves (ms). */
 export interface Clock {
@@ -48,6 +49,10 @@ export interface MoveRecord {
   left?: number
   /** En passant: the square of the pawn taken. */
   ep?: number
+  /** Checkers: the squares of the pieces taken, in order. */
+  takes?: number[]
+  /** Checkers: the man became a king. */
+  crowned?: true
 }
 
 export interface Result {
@@ -57,6 +62,8 @@ export interface Result {
 }
 
 export interface GameState extends Position {
+  /** Checkers; absent for chess. */
+  variant?: 'checkers'
   turn: Color
   scores: number[]
   out: (Out | null)[]
@@ -117,6 +124,18 @@ export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: S
   return g
 }
 
+/** A checkers game (Czech rules), on any board: see checkers.ts. Same turns, clocks and modes as chess, with no points. */
+export function newCheckers(mode: Mode, clock: Clock | null = null, at = 0): GameState {
+  const g = newGame(mode, clock, at, null)
+  g.variant = 'checkers'
+  g.board = checkersSetup(mode)
+  g.castling = g.castling.map(() => [false, false])
+  if (mode === 'duel') g.seen = [checkersKey(g)]
+  return g
+}
+
+export const isCheckers = (g: { variant?: string }) => g.variant === 'checkers'
+
 export const teamOf = (c: Color): Color[] => [c, partner(c)].sort() as Color[]
 
 /** Highest score wins; on a tie, whoever stayed in the game longest. */
@@ -152,22 +171,15 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   g.active[color] = false
   g.out[color] = by === undefined ? { reason, ply: g.history.length } : { reason, by, ply: g.history.length }
   g.agreed[color] = false
+  if (isCheckers(g)) return checkersOut(g, color, reason)
   // In 1v1 the game is over, so the loser's pieces keep their color.
   if (g.mode !== 'duel') g.board = g.board.map(p => (p && p.c === color && !p.d ? { ...p, d: true } : p))
   if (scored(g.mode) && by !== undefined && (reason === 'checkmate' || reason === 'kingCaptured')) {
     g.scores[by] += MATE_POINTS
   }
 
-  const what: Record<OutReason, string> = {
-    checkmate: 'was checkmated',
-    stalemate: 'was stalemated',
-    kingCaptured: 'lost their king',
-    resigned: 'resigned',
-    removed: 'was removed for being away',
-    timeout: 'ran out of time',
-  }
   const name = (c: Color) => colorName(g.mode, c)
-  const text = `${name(color)} ${what[reason]}${by === undefined ? '' : ` by ${name(by)}`}`
+  const text = `${name(color)} ${OUT_TEXT[reason]}${by === undefined ? '' : ` by ${name(by)}`}`
 
   if (g.mode === 'duel') {
     const other = (1 - color) as Color
@@ -186,6 +198,37 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   }
   const left = colorsOf(g).filter(c => g.active[c])
   if (left.length <= 1) finishByScore(g, `${text}. Highest score wins.`)
+}
+
+const OUT_TEXT: Record<OutReason, string> = {
+  checkmate: 'was checkmated',
+  stalemate: 'was stalemated',
+  kingCaptured: 'lost their king',
+  resigned: 'resigned',
+  removed: 'was removed for being away',
+  timeout: 'ran out of time',
+  noPieces: 'lost their last piece',
+  noMoves: 'had no moves left',
+}
+
+/**
+ * Checkers: a player out leaves the board, pieces and all (in 1v1 the game is
+ * simply over). The last player, or 2v2 side, still in wins.
+ */
+function checkersOut(g: GameState, color: Color, reason: OutReason) {
+  const name = (c: Color) => colorName(g.mode, c)
+  const text = `${name(color)} ${OUT_TEXT[reason]}`
+  if (g.mode === 'duel') {
+    g.result = { winners: [(1 - color) as Color], reason: `${text}.` }
+    return
+  }
+  g.board = g.board.map(p => (p && p.c === color ? null : p))
+  if (g.mode === 'teams') {
+    if (!g.active[partner(color)]) g.result = { winners: teamOf(((color + 1) % 4) as Color), reason: `${text}, and both of their side are out.` }
+    return
+  }
+  const left = colorsOf(g).filter(c => g.active[c])
+  if (left.length === 1) g.result = { winners: left, reason: `${text}. ${name(left[0])} is the last one standing.` }
 }
 
 /** The checking player who moved most recently gets the credit for a mate. */
@@ -209,6 +252,11 @@ function advanceTurn(g: GameState) {
     } while (!g.active[next] && next !== g.turn)
     if (!g.active[next]) return
     g.turn = next
+    if (isCheckers(g)) {
+      if (checkersMoves(g, next).length) return
+      eliminate(g, next, g.board.some(p => p?.c === next) ? 'noMoves' : 'noPieces')
+      continue
+    }
     if (legalMoves(g, next).length || canSpawnNow(g, next)) return
     if (inCheck(g, next)) eliminate(g, next, 'checkmate', mateCredit(g, next))
     else eliminate(g, next, 'stalemate')
@@ -284,6 +332,7 @@ function guard(g: GameState, color: Color) {
 
 export function applyMove(g0: GameState, color: Color, input: { from: number; to: number; promo?: Promo }, at?: number): GameState {
   guard(g0, color)
+  if (isCheckers(g0)) throw new RuleError('That move is not allowed.')
   if (color !== g0.turn) throw new RuleError('It is not your turn.')
   checkTime(g0, color, at)
   const piece = g0.board[input.from]
@@ -335,6 +384,69 @@ function finishTurn(g: GameState, record: Omit<MoveRecord, 'text'>) {
   ;(record as MoveRecord).text = notation(g.mode, record)
   if (!g.result) advanceTurn(g)
   if (!g.result && g.mode === 'duel') checkDraws(g)
+}
+
+/**
+ * Checkers: plays a move given as the piece's square then every square it
+ * lands on. It must be one of the legal moves: a capture if there is one.
+ */
+export function applyCheckersMove(g0: GameState, color: Color, path: number[], at?: number): GameState {
+  guard(g0, color)
+  if (!isCheckers(g0)) throw new RuleError('That move is not allowed.')
+  if (color !== g0.turn) throw new RuleError('It is not your turn.')
+  checkTime(g0, color, at)
+  const legal = checkersMoves(g0, color)
+  const m = legal.find(o => o.path.length === path.length && o.path.every((s, i) => s === path[i]))
+  if (!m) {
+    if (g0.board[path[0]]?.c !== color) throw new RuleError('That is not your piece.')
+    throw new RuleError(legal[0]?.takes.length ? 'You must take: captures are compulsory.' : 'That move is not allowed.')
+  }
+
+  const g = structuredClone(g0)
+  const timing = stopClock(g, color, at)
+  const from = m.path[0]
+  const to = m.path.at(-1)!
+  const piece = g.board[from]!
+  const crowned = piece.t === 'P' && geometry(g.mode).pawn[color].promotes[to]
+  const taken = m.takes.map(s => g.board[s]!)
+  g.board[from] = null
+  for (const s of m.takes) g.board[s] = null
+  g.board[to] = { c: color, t: crowned ? 'K' : piece.t }
+  g.agreed = each(g, false)
+  if (g.mode === 'duel' && (piece.t === 'P' || m.takes.length)) g.seen = []
+
+  const name = geometry(g.mode).name
+  const record: MoveRecord = {
+    color, from, to, piece: piece.t, points: 0, checks: [],
+    text: m.path.map(s => name[s]).join(m.takes.length ? '×' : '-') + (crowned ? '=K' : ''),
+    ...(m.takes.length ? { captured: taken[0].t, takes: m.takes } : {}),
+    ...(crowned ? { crowned: true as const } : {}),
+    ...timing,
+  }
+  g.history.push(record)
+  g.lastMoved[color] = g.history.length - 1
+
+  // Anyone left without pieces is out.
+  for (const c of colorsOf(g)) if (c !== color && g.active[c] && !g.board.some(p => p?.c === c)) eliminate(g, c, 'noPieces', color)
+  if (!g.result) advanceTurn(g)
+  if (!g.result && g.mode === 'duel') checkersDraws(g)
+  return g
+}
+
+function checkersKey(g: GameState): string {
+  return geometry(g.mode).cells.map(s => {
+    const p = g.board[s]
+    return p ? (p.c === 0 ? p.t : p.t.toLowerCase()) : '.'
+  }).join('') + g.turn
+}
+
+/** Checkers 1v1 draws: threefold repetition, or 30 moves each with only kings moving and nothing taken. */
+function checkersDraws(g: GameState) {
+  const seen = (g.seen ??= [])
+  const key = checkersKey(g)
+  seen.push(key)
+  if (seen.filter(k => k === key).length >= 3) g.result = { winners: [], reason: 'Draw by threefold repetition.' }
+  else if (seen.length > 60) g.result = { winners: [], reason: 'Draw: 30 moves each with only kings moving and nothing taken.' }
 }
 
 function checkTime(g: GameState, color: Color, at: number | undefined) {
@@ -446,6 +558,7 @@ export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number):
   if (colorsOf(g).every(c => !g.active[c] || g.agreed[c])) {
     charge(g, g.turn, at)
     if (!scored(g.mode)) g.result = { winners: [], reason: 'Draw by agreement.' }
+    else if (isCheckers(g)) g.result = { winners: colorsOf(g).filter(c => g.active[c]), reason: 'Ended by agreement: the players still in share the win.' }
     else finishByScore(g, 'Ended by agreement. Highest score wins.')
   }
   return g
@@ -453,7 +566,7 @@ export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number):
 
 /** Free-for-all with two players left: the one leading by 20+ points may end the game. */
 export function canClaimEnd(g: GameState, color: Color): boolean {
-  if (g.result || !scored(g.mode) || !g.active[color]) return false
+  if (g.result || !scored(g.mode) || isCheckers(g) || !g.active[color]) return false
   const left = colorsOf(g).filter(c => g.active[c])
   if (left.length !== 2) return false
   const other = left.find(c => c !== color)!
@@ -479,5 +592,6 @@ export function claimEnd(g0: GameState, color: Color, at?: number): GameState {
 
 /** Players whose king is under attack right now. */
 export function playersInCheck(g: GameState): Color[] {
+  if (isCheckers(g)) return []
   return colorsOf(g).filter(c => g.active[c] && inCheck(g, c))
 }

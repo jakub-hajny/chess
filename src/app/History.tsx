@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { type Color, type GameState, type Mode, type MoveRecord, colorName, geometry, isMating } from '../engine/index.ts'
+import { type Color, type GameState, type Mode, type MoveRecord, colorName, geometry, isCheckers, isMating } from '../engine/index.ts'
 import { type Mark, MARK_NAME } from '../ai/marks.ts'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceIcon } from './pieces.tsx'
@@ -21,9 +21,14 @@ function Square({ mode, s }: { mode: Mode; s: number }) {
 }
 
 /** A move in short form: piece icon, × for a capture, target square, + or #. */
-export function MoveLabel({ mode, m, mate }: { mode: Mode; m: MoveRecord; mate: boolean }) {
+export function MoveLabel({ mode, m, mate, checkers }: { mode: Mode; m: MoveRecord; mate: boolean; checkers?: boolean }) {
   const mark = mate ? '#' : m.checks.length ? '+' : ''
-  const icon = (t: MoveRecord['piece']) => <PieceIcon t={t} fill={fillOf(mode, m.color)} line={lineOf(mode, m.color)} size={17} />
+  const icon = (t: MoveRecord['piece']) => <PieceIcon t={t} fill={fillOf(mode, m.color)} line={lineOf(mode, m.color)} size={17} checkers={checkers} />
+  // Checkers: the whole path, with a king's crown in front. A long capture can wrap after any jump.
+  if (checkers) {
+    const [first, ...jumps] = m.text.split('×')
+    return <><span className="ck-from">{m.piece === 'K' && icon('K')}{first}</span>{jumps.map((j, i) => <span key={i}>×{j}</span>)}</>
+  }
   if (m.castle) return <>{m.castle === 'K' ? 'O-O' : 'O-O-O'}{mark}</>
   if (m.spawn) return <>{icon(m.piece)}@<Square mode={mode} s={m.to} />{mark}</>
   return (
@@ -128,8 +133,8 @@ export function MoveTable({ game, names, at, onGo, marks, title = 'Moves' }: {
                       <button key={c} className="mv" style={pc(mode, m.color)}
                         title={m.text + (m.points ? ` (+${m.points})` : '') + (m.cost ? ` (spawned for ${m.cost} points)` : '') + (mark ? ` · ${MARK_NAME[mark]}` : '')}
                         aria-current={i === at - 1 ? 'step' : undefined} onClick={() => onGo(i + 1)}>
-                        <span className="mv-m">
-                          <MoveLabel mode={mode} m={m} mate={isMating(game, i)} />
+                        <span className={isCheckers(game) ? 'mv-m ck' : 'mv-m'}>
+                          <MoveLabel mode={mode} m={m} mate={isMating(game, i)} checkers={isCheckers(game)} />
                           {!below && markEl}
                         </span>
                         {(m.ms !== undefined || m.cost || below) && (

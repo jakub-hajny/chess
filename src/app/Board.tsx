@@ -28,6 +28,8 @@ interface Props {
   arrows?: { from: number; to: number; color: string }[]
   /** Draw this player's pieces upside down, for someone sitting across a device lying flat. */
   upsideDown?: Color | null
+  /** Draw the pieces as checkers. */
+  checkers?: boolean
 }
 
 /** The board as one player sees it: every square's outline and middle, turned so their side is at the bottom. */
@@ -107,7 +109,7 @@ function shrink(p: Pt[], c: Pt, by: number): string {
 
 export function Board({
   mode, board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop,
-  onCancel, label, arrows = [], upsideDown = null,
+  onCancel, label, arrows = [], upsideDown = null, checkers = false,
 }: Props) {
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; dragging: boolean; touch: boolean } | null>(null)
@@ -261,7 +263,7 @@ export function Board({
         const size = piece(s)
         const glyph = (
           <PieceGlyph key={s} t={p.t} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)}
-            x={x - size / 2} y={y - size / 2} size={size} faded={p.d} />
+            x={x - size / 2} y={y - size / 2} size={size} faded={p.d} checkers={checkers} />
         )
         return p.c === upsideDown ? <g key={s} transform={`rotate(180 ${x} ${y})`}>{glyph}</g> : glyph
       })}
@@ -287,9 +289,9 @@ export function Board({
       {drag && board[drag.s] && (drag.touch
         // Under a finger, the piece is drawn bigger and above it, where you can see it.
         ? <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
-            x={drag.x - 0.8 * piece(drag.s)} y={drag.y - 2.1 * piece(drag.s)} size={1.6 * piece(drag.s)} />
+            x={drag.x - 0.8 * piece(drag.s)} y={drag.y - 2.1 * piece(drag.s)} size={1.6 * piece(drag.s)} checkers={checkers} />
         : <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
-            x={drag.x - 0.5} y={drag.y - 0.6} />
+            x={drag.x - 0.5} y={drag.y - 0.6} checkers={checkers} />
       )}
       <defs>
         <pattern id="premove" width="0.3" height="0.3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">

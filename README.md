@@ -1,11 +1,13 @@
 # Crossboard
 
-Chess you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes:
+Chess and checkers you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes, for either game:
 
 - **Free-for-all**: four players on a cross-shaped board, with points for captures and checkmates.
 - **2v2 teams** on the same board.
 - **1v1**: ordinary chess.
 - **3 players** on a six-sided board, free-for-all with points.
+
+**Checkers** uses Czech rules (česká dáma) on every board: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet. The rules are in `src/engine/checkers.ts`.
 
 Games can be timed, with presets from bullet (1 minute a side) to classical, or any time you type in: up to 3 hours a side, and up to a minute added after each move.
 
@@ -20,7 +22,7 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every board is d
 
 ## How it works
 
-- **`src/engine/`** is the rules: the board, moves, check, checkmate, scoring and game end. It's plain TypeScript with no DOM or network code. The page uses it to show legal moves, and the server uses it to check every move. Nobody can cheat by editing the page.
+- **`src/engine/`** is the rules: the board, moves, check, checkmate, scoring and game end, and checkers in `checkers.ts`. It's plain TypeScript with no DOM or network code. The page uses it to show legal moves, and the server uses it to check every move. Nobody can cheat by editing the page.
 - **`server/`** is the game server, a Cloudflare Worker. Each game is one Durable Object that holds the game, checks moves and pushes the new state to everyone over WebSockets. Games are saved after every change, so a refresh or server restart loses nothing. A game deletes itself after 7 days without activity.
 - **`src/app/`** is the React page that's hosted on Vercel.
 - **`src/protocol.ts`** holds the messages that pass between the page and the server.

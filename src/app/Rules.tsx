@@ -1,8 +1,55 @@
-// The rules as the engine implements them (src/engine/game.ts).
+// The rules as the engine implements them (src/engine/game.ts and checkers.ts).
+import type { Variant } from '../engine/index.ts'
 
-export function Rules() {
+/** The rules of chess, checkers or (by default) both. */
+export function Rules({ only }: { only?: Variant }) {
   return (
     <div className="rules">
+      {only !== 'checkers' && <ChessRules />}
+      {only !== 'chess' && <CheckersRules />}
+      <section>
+        <h3>Clock and connection</h3>
+        <ul>
+          <li>With a clock, each player has their own time, which runs only on their turn. Some time controls add a few seconds after each move. Run out and you’re out, just as if you had resigned.</li>
+          {only !== 'checkers' && <li>In chess, while others move, you can line up your next move (a premove): pick a piece and a square, and it’s played the moment your turn comes, if it’s still allowed. A pawn premoved onto your promotion row becomes a queen. Press Esc or right-click the board to cancel.</li>}
+          <li>If a player is disconnected for a minute on their own turn, the others can remove them.</li>
+        </ul>
+      </section>
+    </div>
+  )
+}
+
+function CheckersRules() {
+  return (
+    <>
+      <section>
+        <h3>Checkers</h3>
+        <ul>
+          <li>Czech rules, on every board. Each player starts with 12 men on the dark squares of their first three rows. In 1v1, white moves first; on the bigger boards, play goes clockwise as in chess.</li>
+          <li>A man steps one square diagonally forward. It takes by jumping over an opponent’s piece diagonally forward onto the free square beyond, never backward.</li>
+          <li>A man that reaches the squares where a pawn would promote becomes a king, marked with a crown. Your crowning row is tinted for you. A king moves any distance along a diagonal, and takes a piece anywhere along it, landing on any free square beyond.</li>
+          <li>Taking is compulsory, and a move goes on taking while it can. If one of your kings can take, a king must take. A taken piece stays on the board until the move ends, so it can’t be jumped twice. A man crowned during a capture stops there.</li>
+          <li>To play a capture of several jumps, pick the piece, then each square it lands on: when only one way on is left, the rest is played for you.</li>
+          <li>On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops’ diagonals, which split in two at the middle of the six-sided board.</li>
+        </ul>
+      </section>
+      <section>
+        <h3>Who wins at checkers</h3>
+        <ul>
+          <li>A player with no pieces, or no move on their turn, is out, and their pieces leave the board.</li>
+          <li>1v1: take or block all your opponent’s pieces to win. It’s a draw when the same position comes up a third time, or after 30 moves each with only kings moving and nothing taken.</li>
+          <li>Free-for-all and 3 players: there are no points. The last one standing wins. If everyone still in agrees to end the game, they share the win.</li>
+          <li>2v2: partners can’t take each other’s pieces. Your side loses once you and your partner are both out. All four agreeing is a draw.</li>
+          <li>Checkers games are unrated and aren’t kept on profiles. There are no checkers bots yet.</li>
+        </ul>
+      </section>
+    </>
+  )
+}
+
+function ChessRules() {
+  return (
+    <>
       <section>
         <h3>Four players</h3>
         <ul>
@@ -62,14 +109,6 @@ export function Rules() {
           </li>
         </ul>
       </section>
-      <section>
-        <h3>Clock and connection</h3>
-        <ul>
-          <li>With a clock, each player has their own time, which runs only on their turn. Some time controls add a few seconds after each move. Run out and you’re out, just as if you had resigned.</li>
-          <li>While others move, you can line up your next move (a premove): pick a piece and a square, and it’s played the moment your turn comes, if it’s still allowed. A pawn premoved onto your promotion row becomes a queen. Press Esc or right-click the board to cancel.</li>
-          <li>If a player is disconnected for a minute on their own turn, the others can remove them.</li>
-        </ul>
-      </section>
-    </div>
+    </>
   )
 }

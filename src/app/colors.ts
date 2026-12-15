@@ -21,4 +21,5 @@ export function accentOf(mode: Mode, c: Color): string {
 
 export const OUT_SHORT: Record<OutReason, string> = {
   checkmate: 'Checkmated', stalemate: 'Stalemated', kingCaptured: 'King taken', resigned: 'Resigned', removed: 'Removed', timeout: 'Out of time',
+  noPieces: 'No pieces', noMoves: 'No moves',
 }
