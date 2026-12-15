@@ -490,40 +490,49 @@ function resultScore(g: GameState, me: Color): number {
   return decided(won, 1, lead)
 }
 
+/** One choice at the root, played by the real rules, which settle at once whether it ends the game. */
+function candidate(g: GameState, action: Action, shared: Shared): Candidate {
+  const me = g.turn
+  const after = action.kind === 'move' ? applyMove(g, me, action) : spawnPiece(g, me, action)
+  if (after.result) return { action, score: 0, search: null, who: 0, fixed: resultScore(after, me) }
+  const search = new Search(after, shared, me)
+  const bonus = action.kind === 'spawn' ? SPAWN_BONUS * 100 * VALUES[action.piece] : 0
+  return { action, score: 0, search, who: search.first(after.turn), fixed: bonus }
+}
+
 /**
  * Everything the player on turn may do: legal moves, and spawning a piece where
  * that's allowed. Each is played by the real rules, which settle at once whether
  * it checkmates or stalemates someone and who gets the points; the search goes
  * on from there.
  */
-function candidates(g: GameState, shared: Shared): Candidate[] {
+function candidates(g: GameState, shared: Shared, spawns = true): Candidate[] {
   const me = g.turn
   const T = tables(g.mode)
   const out: Candidate[] = []
-  const add = (action: Action, after: GameState, bonus: number) => {
-    if (after.result) {
-      out.push({ action, score: 0, search: null, who: 0, fixed: resultScore(after, me) })
-      return
-    }
-    const search = new Search(after, shared, me)
-    out.push({ action, score: 0, search, who: search.first(after.turn), fixed: bonus })
-  }
   for (const m of legalMoves(g, me)) {
     // Rook and bishop promotions are never better than a queen.
     if (m.promo === 'R' || m.promo === 'B') continue
-    const action: Action = { kind: 'move', from: m.from, to: m.to, ...(m.promo ? { promo: m.promo } : {}) }
-    add(action, applyMove(g, me, action), 0)
+    out.push(candidate(g, { kind: 'move', from: m.from, to: m.to, ...(m.promo ? { promo: m.promo } : {}) }, shared))
   }
-  const kinds = affordable(g, me)
+  const kinds = spawns ? affordable(g, me) : []
   if (kinds.length) {
     // The most central few free squares are enough to choose from.
     const squares = spawnSquares(g, me).sort((a, b) => T.cent[b] - T.cent[a]).slice(0, 4)
     for (const piece of kinds) {
-      for (const to of squares) add({ kind: 'spawn', piece, to }, spawnPiece(g, me, { piece, to }), SPAWN_BONUS * 100 * VALUES[piece])
+      for (const to of squares) out.push(candidate(g, { kind: 'spawn', piece, to }, shared))
     }
   }
   return out
 }
+
+/** Search a root choice `d` moves deep, given the best score so far. */
+const deepen = (c: Candidate, d: number, alpha: number): number =>
+  c.search ? c.search.node(d - 1, alpha - c.fixed, WIN * 2, 1, c.who) + c.fixed : c.fixed
+
+export const sameAction = (a: Action, b: Action): boolean =>
+  a.kind === b.kind && a.to === b.to &&
+  (a.kind === 'move' ? b.kind === 'move' && a.from === b.from && (a.promo ?? null) === (b.promo ?? null) : b.kind === 'spawn' && a.piece === b.piece)
 
 /** Pick the move for the player on turn. */
 export function think(g: GameState, opts: ThinkOptions): Thought {
@@ -536,9 +545,6 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
   let done: Candidate[] = cands
   let depth = 0
 
-  const play = (c: Candidate, d: number, alpha: number): number =>
-    c.search ? c.search.node(d - 1, alpha - c.fixed, WIN * 2, 1, c.who) + c.fixed : c.fixed
-
   if (cands.length > 1) {
     for (let d = 1; d <= maxDepth; d++) {
       const round: Candidate[] = []
@@ -546,7 +552,7 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
       try {
         for (const c of done) {
           // With a margin, every move needs its true score to pick among; otherwise only the best one does.
-          const v = play(c, d, margin > 0 ? -WIN * 2 : alpha)
+          const v = deepen(c, d, margin > 0 ? -WIN * 2 : alpha)
           round.push({ ...c, score: v })
           alpha = Math.max(alpha, v)
         }
@@ -581,6 +587,63 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
     }
   }
   return { action: pick.action, score: pick.score, depth, nodes: shared.nodes }
+}
+
+export interface Verdict {
+  /** The best move found for the player on turn. */
+  best: Action
+  /** How good the best move is for the player on turn (and partner, in teams), in hundredths of a pawn. */
+  score: number
+  /** The same for the move given as played, from the same search; null if none was given, or it was a spawn. */
+  played: number | null
+  /** Deepest search finished, in moves. */
+  depth: number
+}
+
+/**
+ * A look at a position for game analysis: the best move and its score, and the
+ * score of the move that was actually played, from the same search. Spawning is
+ * left out: whether a new piece pays off depends on what it does many moves
+ * later, further than the search can see.
+ */
+export function analyse(g: GameState, opts: { ms: number; depth?: number; played?: Action | null }): Verdict {
+  if (g.result) throw new Error('The game is over.')
+  const deadline = performance.now() + opts.ms
+  // The first round always finishes, so every move gets a score.
+  const shared: Shared = { nodes: 0, deadline: Infinity }
+  let done = candidates(g, shared, false)
+  const asPlayed = opts.played?.kind === 'move' ? opts.played : null
+  let mine = asPlayed ? done.find(c => sameAction(c.action, asPlayed))?.action : undefined
+  if (asPlayed && !mine) {
+    // An underpromotion: not among the usual choices, so add it.
+    const c = candidate(g, asPlayed, shared)
+    done.push(c)
+    mine = c.action
+  }
+  if (!done.length) throw new Error('No moves.')
+  let depth = 0
+  for (let d = 1; d <= (opts.depth ?? 40); d++) {
+    const round: Candidate[] = []
+    let alpha = -WIN * 2
+    try {
+      for (const c of done) {
+        // The move played needs its true score, not just proof that it's worse than the best.
+        const v = deepen(c, d, c.action === mine ? -WIN * 2 : alpha)
+        round.push({ ...c, score: v })
+        alpha = Math.max(alpha, v)
+      }
+    } catch (e) {
+      if (!(e instanceof OutOfTime)) throw e
+      break
+    }
+    round.sort((a, b) => b.score - a.score)
+    done = round
+    depth = d
+    shared.deadline = deadline
+    if (Math.abs(done[0].score) > DECIDED && (!mine || done[0].action === mine)) break
+  }
+  const played = mine ? done.find(c => c.action === mine)!.score : null
+  return { best: done[0].action, score: done[0].score, played, depth }
 }
 
 /** A quick look at the position from one player's side, in hundredths of a pawn (positive is good for them). */

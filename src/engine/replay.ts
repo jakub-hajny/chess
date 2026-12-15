@@ -1,7 +1,7 @@
 import { type Board, type Color, scored } from './board.ts'
-import { type GameState, MATE_POINTS, type MoveRecord } from './game.ts'
+import { type GameState, MATE_POINTS, type MoveRecord, applyMove, newGame, removePlayer, spawnPiece } from './game.ts'
 import { geometry } from './geometry.ts'
-import { inCheck, kingSquare, playOnBoard } from './moves.ts'
+import { type Promo, inCheck, kingSquare, playOnBoard } from './moves.ts'
 
 /** The game as it stood after a number of moves, for looking back through it. */
 export interface Snapshot {
@@ -80,4 +80,34 @@ export function replay(g: GameState): Snapshot[] {
     snap(i + 1)
   })
   return snaps
+}
+
+/**
+ * The full game state after each number of moves (index k has k moves played),
+ * replayed by the rules, for looking at old positions with an engine. Clocks are
+ * left out. Players who left without a move (resigned, ran out of time, were
+ * removed) leave at the same point; a leave that ended the game is skipped, so
+ * the last position can still be played on from.
+ */
+export function statesOf(g: GameState): GameState[] {
+  const left = (ply: number) =>
+    geometry(g.mode).colors.filter(c => {
+      const o = g.out[c]
+      return !!o && o.ply === ply && (o.reason === 'resigned' || o.reason === 'removed' || o.reason === 'timeout')
+    })
+  let s = newGame(g.mode, null, 0, g.spawn)
+  const states: GameState[] = []
+  for (let k = 0; ; k++) {
+    for (const c of left(k)) {
+      if (!s.active[c] || s.result) continue
+      const next = removePlayer(s, c)
+      if (!next.result || k < g.history.length) s = next
+    }
+    states.push(s)
+    if (k === g.history.length) return states
+    const m = g.history[k]
+    s = m.spawn
+      ? spawnPiece(s, m.color, { piece: m.piece as Promo, to: m.to })
+      : applyMove(s, m.color, { from: m.from, to: m.to, ...(m.promo ? { promo: m.promo } : {}) })
+  }
 }

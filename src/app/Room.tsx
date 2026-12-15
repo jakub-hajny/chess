@@ -9,8 +9,11 @@ import { Board } from './Board.tsx'
 import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
+import { storeGame } from './analysisStore.ts'
+import { BOARD_LABEL, MODE_LINE, listNames, placeOf } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker } from './Home.tsx'
+import { navigate } from './nav.ts'
 import { connect, disconnect, send, setName, setPremove, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
@@ -30,19 +33,6 @@ function useNow(ticking: boolean) {
 /** The mode being played, or about to be. */
 const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
 const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
-const listNames = (mode: Mode, cs: Color[]) => cs.map(c => colorName(mode, c)).join(' & ')
-
-const BOARD_LABEL: Record<Mode, string> = {
-  ffa: 'Four-player chess board', teams: 'Four-player chess board', duel: 'Chess board', tri: 'Six-sided board for three players',
-}
-
-/** Where a player's name card goes, counted clockwise from the viewer: in the board's empty corners, or above and below it. */
-function placeOf(mode: Mode, side: number): string {
-  if (mode === 'duel') return side === 0 ? 'strip' : 'strip top'
-  if (mode === 'tri') return ['s0', 's2', 's3'][side] + ' hex'
-  return `s${side}`
-}
-
 export function Room({ code }: { code: string }) {
   useEffect(() => {
     connect(code)
@@ -391,13 +381,6 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   )
 }
 
-const MODE_LINE: Record<Mode, string> = {
-  ffa: 'Free-for-all',
-  teams: `Teams: ${listNames('teams', [0, 2])} vs ${listNames('teams', [1, 3])}`,
-  duel: '1v1',
-  tri: 'Three players, free-for-all',
-}
-
 function GamePanel({ room, game, seat, at, onGo, shop }: {
   room: RoomView; game: GameState; seat: Color | null; at: number; onGo: (ply: number) => void; shop: React.ReactNode
 }) {
@@ -484,11 +467,18 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
         </div>
       )}
 
+      {game.result && (
+        <button className={seat === null ? 'primary' : 'secondary'} onClick={() => {
+          storeGame({ game, names: colorsOf(mode).map(c => who(room, c)), code: room.code, seat })
+          navigate('/analysis')
+        }}>Analyse this game</button>
+      )}
+
       {game.result && seat !== null && (
         <button className="primary" onClick={() => send({ t: 'rematch' })}>Back to the lobby for a rematch</button>
       )}
 
-      <MoveTable game={game} room={room} at={at} onGo={onGo} />
+      <MoveTable game={game} names={c => who(room, c)} at={at} onGo={onGo} />
     </>
   )
 }

@@ -62,10 +62,15 @@ export class Stockfish {
     return next
   }
 
-  /** The best move after these moves from the start, at a skill level from 0 (weakest) to 20. */
+  /**
+   * The best move after these moves from the start, at a skill level from 0
+   * (weakest) to 20. The search stops at the depth or the time given, whichever
+   * comes first.
+   */
   best(moves: string[], opts: { skill?: number; ms?: number; depth?: number }): Promise<Best> {
     return this.then(async () => {
-      const go = opts.depth ? `go depth ${opts.depth}` : `go movetime ${Math.round(opts.ms ?? 1000)}`
+      const go = ['go', opts.depth ? `depth ${opts.depth}` : '', opts.ms || !opts.depth ? `movetime ${Math.round(opts.ms ?? 1000)}` : '']
+        .filter(Boolean).join(' ')
       const lines = await this.until('bestmove', [
         `setoption name Skill Level value ${opts.skill ?? 20}`,
         `position startpos${moves.length ? ' moves ' + moves.join(' ') : ''}`,

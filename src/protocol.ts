@@ -66,13 +66,19 @@ export type ServerMsg =
 export const AWAY_LIMIT_MS = 60_000
 export const NAME_MAX = 20
 
-/** Time controls on offer in the lobby. */
-export const CLOCKS: Clock[] = [
-  { base: 3 * 60_000, inc: 2_000 },
-  { base: 5 * 60_000, inc: 5_000 },
-  { base: 10 * 60_000, inc: 10_000 },
+const minutes = (base: number, inc: number): Clock => ({ base: base * 60_000, inc: inc * 1000 })
+
+/** Time controls on offer, by speed: minutes each, and seconds added after every move. Any other within `isClock` can be set too. */
+export const CLOCK_GROUPS: [string, Clock[]][] = [
+  ['Bullet', [minutes(1, 0), minutes(2, 1)]],
+  ['Blitz', [minutes(3, 0), minutes(3, 2), minutes(5, 0), minutes(5, 5)]],
+  ['Rapid', [minutes(10, 0), minutes(10, 10), minutes(15, 10)]],
+  ['Classical', [minutes(30, 0), minutes(30, 20), minutes(60, 30)]],
 ]
-export const DEFAULT_CLOCK = CLOCKS[1]
+export const CLOCKS: Clock[] = CLOCK_GROUPS.flatMap(([, cs]) => cs)
+export const DEFAULT_CLOCK: Clock = minutes(5, 5)
+/** The bounds of a time control: from 5 seconds to 3 hours each, and up to a minute added a move. */
+export const CLOCK_LIMITS = { base: [5_000, 3 * 3600_000], inc: [0, 60_000] } as const
 
 export const DEFAULT_SPAWN: SpawnCosts = { Q: 25, R: 15, B: 10, N: 10 }
 export const SPAWN_MAX = 99
@@ -87,6 +93,6 @@ export const isSpawnCosts = (v: unknown): v is SpawnCosts => {
 export const isClock = (v: unknown): v is Clock => {
   const c = v as Clock
   return typeof c === 'object' && c !== null && Number.isInteger(c.base) && Number.isInteger(c.inc) &&
-    c.base >= 5_000 && c.base <= 3 * 3600_000 && c.inc >= 0 && c.inc <= 60_000
+    c.base >= CLOCK_LIMITS.base[0] && c.base <= CLOCK_LIMITS.base[1] && c.inc >= CLOCK_LIMITS.inc[0] && c.inc <= CLOCK_LIMITS.inc[1]
 }
 export const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/

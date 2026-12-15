@@ -1,0 +1,24 @@
+// Words and places shared by the room and the analysis page.
+import { type Color, type Mode, colorName } from '../engine/index.ts'
+
+/** Players' color names, joined: "Red & Yellow". */
+export const listNames = (mode: Mode, cs: Color[]) => cs.map(c => colorName(mode, c)).join(' & ')
+
+export const BOARD_LABEL: Record<Mode, string> = {
+  ffa: 'Four-player chess board', teams: 'Four-player chess board', duel: 'Chess board', tri: 'Six-sided board for three players',
+}
+
+/** Where a player's name card goes, counted clockwise from the viewer: in the board's empty corners, or above and below it. */
+export function placeOf(mode: Mode, side: number): string {
+  if (mode === 'duel') return side === 0 ? 'strip' : 'strip top'
+  if (mode === 'tri') return ['s0', 's2', 's3'][side] + ' hex'
+  return `s${side}`
+}
+
+export const MODE_LINE: Record<Mode, string> = {
+  ffa: 'Free-for-all',
+  teams: `Teams: ${listNames('teams', [0, 2])} vs ${listNames('teams', [1, 3])}`,
+  duel: '1v1',
+  tri: 'Three players, free-for-all',
+}
+

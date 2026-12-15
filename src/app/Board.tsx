@@ -24,6 +24,10 @@ interface Props {
   onDragStart?: (s: number) => void
   onDrop?: (from: number, to: number) => void
   label?: string
+  /** Moves drawn as arrows over the board, such as an engine's suggestion. */
+  arrows?: { from: number; to: number; color: string }[]
+  /** Draw this player's pieces upside down, for someone sitting across a device lying flat. */
+  upsideDown?: Color | null
 }
 
 /** The board as one player sees it: every square's outline and middle, turned so their side is at the bottom. */
@@ -77,12 +81,29 @@ function inside(p: Pt[], x: number, y: number): boolean {
   return true
 }
 
+/** An arrow from one point to another, as the outline of one shape: shaft and head. */
+function arrowShape([x1, y1]: Pt, [x2, y2]: Pt, size: number): string {
+  const len = Math.hypot(x2 - x1, y2 - y1)
+  const [dx, dy] = [(x2 - x1) / len, (y2 - y1) / len]
+  const [nx, ny] = [-dy, dx]
+  const shaft = 0.2 * size
+  const head = Math.min(0.55 * size, len * 0.6)
+  const wide = 0.58 * size
+  const [bx, by] = [x2 - dx * head, y2 - dy * head]
+  const at = (x: number, y: number, w: number) => `${x + nx * w},${y + ny * w}`
+  return [at(x1, y1, shaft / 2), at(bx, by, shaft / 2), at(bx, by, wide / 2), `${x2},${y2}`, at(bx, by, -wide / 2),
+    at(bx, by, -shaft / 2), at(x1, y1, -shaft / 2)].join(' ')
+}
+
 /** An outline pulled in toward its middle, for rings drawn just inside a square. */
 function shrink(p: Pt[], c: Pt, by: number): string {
   return p.map(([x, y]) => `${c[0] + (x - c[0]) * by},${c[1] + (y - c[1]) * by}`).join(' ')
 }
 
-export function Board({ mode, board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop, onCancel, label }: Props) {
+export function Board({
+  mode, board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop,
+  onCancel, label, arrows = [], upsideDown = null,
+}: Props) {
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; dragging: boolean } | null>(null)
   const [drag, setDrag] = useState<{ s: number; x: number; y: number } | null>(null)
@@ -188,10 +209,11 @@ export function Board({ mode, board, viewer, selected, targets = [], last, check
         if (!p || drag?.s === s) return null
         const [x, y] = v.center[s]
         const size = piece(s)
-        return (
+        const glyph = (
           <PieceGlyph key={s} t={p.t} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)}
             x={x - size / 2} y={y - size / 2} size={size} faded={p.d} />
         )
+        return p.c === upsideDown ? <g key={s} transform={`rotate(180 ${x} ${y})`}>{glyph}</g> : glyph
       })}
       {[...targetSet.keys()].map(s => {
         const [x, y] = v.center[s]
@@ -200,6 +222,14 @@ export function Board({ mode, board, viewer, selected, targets = [], last, check
           ? <circle key={'t' + s} cx={x} cy={y} r={0.44 * size} fill="none" stroke="var(--hint)" strokeWidth={0.08 * size} pointerEvents="none" />
           : <circle key={'t' + s} cx={x} cy={y} r={0.15 * size} fill="var(--hint)" pointerEvents="none" />
       })}
+      {arrows.map(a => (
+        <g key={`a${a.from}:${a.to}`} className="arrow" data-from={a.from} data-to={a.to} pointerEvents="none">
+          {a.from === a.to
+            ? <circle cx={v.center[a.to][0]} cy={v.center[a.to][1]} r={piece(a.to) * 0.42} fill="none" stroke={a.color} strokeWidth={0.12} opacity={0.85} />
+            : <polygon points={arrowShape(v.center[a.from], v.center[a.to], Math.min(piece(a.from), piece(a.to)))} fill={a.color}
+                stroke="var(--outline)" strokeWidth="0.035" strokeLinejoin="round" opacity={0.82} />}
+        </g>
+      ))}
       {drag && board[drag.s] && (
         <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
           x={drag.x - 0.5} y={drag.y - 0.6} />

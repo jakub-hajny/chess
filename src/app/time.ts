@@ -18,10 +18,20 @@ export function spentText(ms: number): string {
   return clockText(ms)
 }
 
-const amount = (ms: number) => (ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`)
+/** A span of time in words: "5 min", "30 s", "1 h 30 min", "2 min 30 s". */
+export function amount(ms: number): string {
+  const s = Math.round(ms / 1000)
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const parts = [h && `${h} h`, m && `${m} min`, s % 60 && `${s % 60} s`].filter(Boolean)
+  return parts.join(' ') || '0 s'
+}
+
+/** Minutes, as short as they go: 5, 2.5, or 30s under a minute. */
+const mins = (ms: number) => (ms < 60_000 ? `${ms / 1000}s` : String(Math.round((ms / 60_000) * 100) / 100))
 
 /** "5 | 5" and "5 min + 5 s a move". */
-export const clockShort = (c: Clock) => `${c.base % 60_000 ? `${c.base / 1000}s` : c.base / 60_000} | ${c.inc / 1000}`
+export const clockShort = (c: Clock) => `${mins(c.base)} | ${c.inc / 1000}`
 export const clockLong = (c: Clock) => (c.inc ? `${amount(c.base)} + ${amount(c.inc)} a move` : `${amount(c.base)} each`)
 
 /** The time control in a sentence, for the lobby. */

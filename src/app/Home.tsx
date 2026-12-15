@@ -86,6 +86,15 @@ export function Home() {
             <button className="secondary">Join</button>
           </form>
           {error && <p className="error" role="alert">{error}</p>}
+
+          <div className="card in-person">
+            <h3>Playing in person?</h3>
+            <div className="row">
+              <a className="secondary" href="/local" onClick={e => { e.preventDefault(); navigate('/local') }}>1v1 on one device</a>
+              <a className="secondary" href="/clock" onClick={e => { e.preventDefault(); navigate('/clock') }}>Chess clock</a>
+            </div>
+            <p className="muted">Take turns on one phone or tablet, or use this one as a clock for a real board.</p>
+          </div>
         </div>
       </section>
 

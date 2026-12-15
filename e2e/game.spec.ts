@@ -306,6 +306,74 @@ test('1v1: an ordinary game of chess, played to checkmate', async ({ browser }) 
   black.ws.close()
 })
 
+test('1v1: the analysis marks the blunder, shows the mate, and lets you try other moves', async ({ browser }) => {
+  const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
+  const page = await context.newPage()
+  const code = await host(page, '1v1', 'Ana', 'White')
+  const black = await rawSocket(code)
+  black.send({ t: 'sit', seat: 1, name: 'Ben' })
+  await page.getByRole('button', { name: 'Start game' }).click()
+  const sq = (n: string) => parseSquare(n, 'duel')
+  await tap(page, 'duel', 'f2')
+  await tap(page, 'duel', 'f3')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  black.send({ t: 'move', from: sq('e7'), to: sq('e5') })
+  await tap(page, 'duel', 'g2')
+  await tap(page, 'duel', 'g4')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  black.send({ t: 'move', from: sq('d8'), to: sq('h4') })
+  await expect(page.getByRole('heading', { name: 'Ben wins' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Analyse this game' }).click()
+  await page.waitForURL(/\/analysis$/)
+  await expect(page.getByRole('heading', { name: 'Ben won' })).toBeVisible()
+
+  // Stockfish looks at every position: g4 let Black mate at once; the mate itself was the best move.
+  const moves = page.locator('.mv')
+  await expect(moves.nth(2)).toContainText('??', { timeout: 60_000 })
+  await expect(moves.nth(2)).toHaveAttribute('title', /Blunder/)
+  await expect(page.locator('progress')).toHaveCount(0, { timeout: 60_000 })
+  await expect(moves.nth(3)).not.toContainText('?')
+  await expect(page.locator('.tally tbody tr').first()).toContainText('Ana1')
+
+  // At g4, the arrow shows Black's mate.
+  await moves.nth(2).click()
+  await expect(page.getByRole('heading', { name: /^Move 3: g4/ })).toBeVisible()
+  await expect(page.locator('.position')).toContainText('Black mates in 1.')
+  await expect(page.locator('.position')).toContainText('Best now for Ben: Qh4#')
+  const arrow = page.locator('svg.board g.arrow')
+  await expect(arrow).toHaveAttribute('data-from', String(sq('d8')))
+  await expect(arrow).toHaveAttribute('data-to', String(sq('h4')))
+
+  // Try another move for Black, then go back to the game.
+  await tap(page, 'duel', 'b8')
+  await tap(page, 'duel', 'c6')
+  await expect(page.getByRole('heading', { name: 'Trying moves' })).toBeVisible()
+  await expect(page.locator('.tryout-label')).toHaveText('Trying: Nc6')
+  await expect(page.locator('.position')).toContainText('Best now for Ana:')
+  await page.getByRole('button', { name: 'Back to the game' }).click()
+  await expect(page.getByRole('heading', { name: /^Move 3: g4/ })).toBeVisible()
+  // Playing the game's own move just steps on.
+  await tap(page, 'duel', 'd8')
+  await tap(page, 'duel', 'h4')
+  await expect(page.getByRole('heading', { name: /^Move 4: Qh4#/ })).toBeVisible()
+  await expect(page.locator('.hnav-label')).toHaveText('Move 4 of 4')
+
+  // The game as PGN, for other chess programs.
+  await page.getByRole('button', { name: 'Copy PGN' }).click()
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible()
+  const pgn = await page.evaluate(() => navigator.clipboard.readText())
+  expect(pgn).toContain('[White "Ana"]')
+  expect(pgn).toContain('1. f3 e5 2. g4 Qh4# {White was checkmated by Black.} 0-1')
+
+  // A reload keeps the game and what the engine found.
+  await page.reload()
+  await expect(moves.nth(2)).toContainText('??')
+  await page.getByRole('link', { name: 'Back to the room' }).click()
+  await expect(page).toHaveURL(new RegExp(`/g/${code}$`))
+  black.ws.close()
+})
+
 test('3 players: pieces meet and capture through the middle of the six-sided board', async ({ browser }) => {
   const page = await (await browser.newContext()).newPage()
   const code = await host(page, '3 players', 'Ana', 'Red')

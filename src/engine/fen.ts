@@ -1,9 +1,11 @@
 // 1v1 positions and moves in the notations other chess programs use:
-// FEN for a position, UCI for a move ("e2e4", "e7e8q").
+// FEN for a position, UCI for a move ("e2e4", "e7e8q"), and PGN for a whole
+// game with its moves in standard algebraic notation ("Nbd7", "exd5", "O-O").
 import type { PieceType } from './board.ts'
-import { type GameState, newGame } from './game.ts'
+import { type GameState, type MoveRecord, newGame } from './game.ts'
 import { geometry, parseSquare } from './geometry.ts'
-import type { Promo } from './moves.ts'
+import { type Promo, legalMovesFrom } from './moves.ts'
+import { isMating, statesOf } from './replay.ts'
 
 const FILES = 'abcdefgh'
 
@@ -76,4 +78,68 @@ export function fromUci(text: string): { from: number; to: number; promo?: Promo
   if (!m) return null
   const promo = m[3]?.toUpperCase() as Promo | undefined
   return { from: parseSquare(m[1], 'duel'), to: parseSquare(m[2], 'duel'), ...(promo ? { promo } : {}) }
+}
+
+/** A 1v1 move in standard algebraic notation, from the position before it. */
+export function toSan(before: GameState, m: MoveRecord, mate = false): string {
+  const name = geometry('duel').name
+  const check = mate ? '#' : m.checks.length ? '+' : ''
+  if (m.castle) return (m.castle === 'K' ? 'O-O' : 'O-O-O') + check
+  const to = name[m.to]
+  if (m.piece === 'P') return (m.captured ? name[m.from][0] + 'x' : '') + to + (m.promo ? '=' + m.promo : '') + check
+  // Another piece of the same kind that could go there too: say which one moved.
+  const others = before.board.flatMap((p, s) =>
+    p && p.c === m.color && p.t === m.piece && s !== m.from && legalMovesFrom(before, s).some(x => x.to === m.to) ? [s] : [])
+  const [file, rank] = name[m.from]
+  const which = !others.length ? ''
+    : !others.some(s => name[s][0] === file) ? file
+    : !others.some(s => name[s][1] === rank) ? rank
+    : name[m.from]
+  return m.piece + which + (m.captured ? 'x' : '') + to + check
+}
+
+export interface PgnInfo {
+  white: string
+  black: string
+  date?: Date
+  site?: string
+}
+
+const tag = (key: string, value: string) => `[${key} "${value.replace(/[\\"]/g, c => '\\' + c)}"]`
+
+/** A finished or unfinished 1v1 game in Portable Game Notation, for opening in other chess programs. */
+export function toPgn(g: GameState, info: PgnInfo): string {
+  if (g.mode !== 'duel') throw new Error('PGN is only for 1v1.')
+  const states = statesOf(g)
+  const w = g.result?.winners
+  const result = !g.result ? '*' : !w!.length ? '1/2-1/2' : w!.includes(0) ? '1-0' : '0-1'
+  const d = info.date
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const tags = [
+    tag('Event', 'Crossboard game'),
+    tag('Site', info.site ?? '?'),
+    tag('Date', d ? `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}` : '????.??.??'),
+    tag('Round', '-'),
+    tag('White', info.white),
+    tag('Black', info.black),
+    tag('Result', result),
+    ...(g.clock ? [tag('TimeControl', `${Math.round(g.clock.base / 1000)}+${Math.round(g.clock.inc / 1000)}`)] : []),
+  ]
+  const words = g.history.flatMap((m, i) => {
+    const san = toSan(states[i], m, isMating(g, i))
+    return i % 2 === 0 ? [`${i / 2 + 1}.`, san] : [san]
+  })
+  if (g.result) words.push(`{${g.result.reason.replace(/[{}]/g, '')}}`, result)
+  else words.push(result)
+  // Lines of at most 80 characters.
+  const lines: string[] = []
+  let line = ''
+  for (const word of words) {
+    if (line && line.length + 1 + word.length > 80) {
+      lines.push(line)
+      line = word
+    } else line = line ? `${line} ${word}` : word
+  }
+  lines.push(line)
+  return `${tags.join('\n')}\n\n${lines.join('\n')}\n`
 }

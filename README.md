@@ -7,7 +7,14 @@ Chess you play online with friends. One player creates a game and sends the link
 - **1v1**: ordinary chess.
 - **3 players** on a six-sided board, free-for-all with points.
 
-Any free seat can take a bot, at easy, medium or hard.
+Games can be timed, with presets from bullet (1 minute a side) to classical, or any time you type in: up to 3 hours a side, and up to a minute added after each move.
+
+Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves.
+
+For people playing in the same room there are two more pages, which need no game server and keep their state in the browser:
+
+- **`/local`**: 1v1 on one device. The board turns to whoever is on move, or stays put with Black's side upside down for a device lying flat between two players.
+- **`/clock`**: a chess clock for a game on a real board. Each half of the screen is one side's clock; the far half is upside down. It does increment or delay, a different time for each side, pause, and keeps the screen on while it runs.
 
 The full rules are on the home page and in `src/app/Rules.tsx`. Every board is described by its squares' corners in `src/engine/geometry.ts`, and the moves are worked out from how the squares touch.
 
@@ -17,9 +24,10 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every board is d
 - **`server/`** is the game server, a Cloudflare Worker. Each game is one Durable Object that holds the game, checks moves and pushes the new state to everyone over WebSockets. Games are saved after every change, so a refresh or server restart loses nothing. A game deletes itself after 7 days without activity.
 - **`src/app/`** is the React page that's hosted on Vercel.
 - **`src/protocol.ts`** holds the messages that pass between the page and the server.
-- **`src/ai/`** is the bots. The server's free plan allows too little computing time per request for a bot to think there, so bots think in a Web Worker in the browser of a player at the board, and the server checks their moves like anyone else's.
+- **`src/ai/`** is the bots and game analysis. The server's free plan allows too little computing time per request for a bot to think there, so bots think in a Web Worker in the browser of a player at the board, and the server checks their moves like anyone else's.
   - The 1v1 bot is [Stockfish](https://github.com/official-stockfish/Stockfish): the lite, single-threaded build of [Stockfish.js](https://github.com/nmrugg/stockfish.js), unchanged, in `public/stockfish/`. Stockfish is under the GPL v3 (`public/stockfish/COPYING.txt`); the rest of Crossboard is under the MIT licence.
   - The other boards use Crossboard's own search in `src/ai/search.ts`. It uses alpha-beta for 1v1 and teams, and best-reply search for free-for-all and 3 players.
+  - Analysis (`src/ai/analyser.ts`, `src/ai/review.ts`) uses Stockfish for 1v1, 14 moves deep in each position, and marks moves by how much they cut the mover's chance of winning. The other boards use the same search as the bots, 0.3 s per position, and mark moves by what they lost against the best move it found.
 
 A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
 
@@ -87,4 +95,4 @@ To allow more sites to use the server, edit `ALLOWED_ORIGINS` in `wrangler.jsonc
 
 ## Not in this version
 
-Chat, game analysis, and accounts or ratings.
+Chat, and accounts or ratings.

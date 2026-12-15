@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { type Color, type GameState, type Mode, type MoveRecord, colorName, geometry, isMating } from '../engine/index.ts'
-import type { RoomView } from '../protocol.ts'
+import { type Mark, MARK_NAME } from '../ai/marks.ts'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceIcon } from './pieces.tsx'
 import { spentText } from './time.ts'
 
 const pc = (mode: Mode, c: Color) => ({ '--pc': accentOf(mode, c) }) as React.CSSProperties
-const who = (room: RoomView, mode: Mode, c: Color) => room.seats[c]?.name || colorName(mode, c)
+const MARK_CLASS: Record<Mark, string> = { '??': 'blunder', '?': 'mistake', '?!': 'dubious' }
 
 /** A square as the move list shows it; on the six-sided board, with a dot in the color of the third it's in. */
 function Square({ mode, s }: { mode: Mode; s: number }) {
@@ -21,7 +21,7 @@ function Square({ mode, s }: { mode: Mode; s: number }) {
 }
 
 /** A move in short form: piece icon, × for a capture, target square, + or #. */
-function MoveLabel({ mode, m, mate }: { mode: Mode; m: MoveRecord; mate: boolean }) {
+export function MoveLabel({ mode, m, mate }: { mode: Mode; m: MoveRecord; mate: boolean }) {
   const mark = mate ? '#' : m.checks.length ? '+' : ''
   const icon = (t: MoveRecord['piece']) => <PieceIcon t={t} fill={fillOf(mode, m.color)} line={lineOf(mode, m.color)} size={17} />
   if (m.castle) return <>{m.castle === 'K' ? 'O-O' : 'O-O-O'}{mark}</>
@@ -41,8 +41,10 @@ function MoveLabel({ mode, m, mate }: { mode: Mode; m: MoveRecord; mate: boolean
 
 type Item = { kind: 'round'; n: number; cells: (number | null)[] } | { kind: 'out'; c: Color }
 
-/** Moves laid out by round, one column per player, like a score sheet. */
-export function MoveTable({ game, room, at, onGo }: { game: GameState; room: RoomView; at: number; onGo: (ply: number) => void }) {
+/** Moves laid out by round, one column per player, like a score sheet. With analysis, weak moves carry ?!, ? or ??. */
+export function MoveTable({ game, names, at, onGo, marks, title = 'Moves' }: {
+  game: GameState; names: (c: Color) => string; at: number; onGo: (ply: number) => void; marks?: (Mark | null)[]; title?: string
+}) {
   const body = useRef<HTMLDivElement>(null)
   const mode = game.mode
   const COLORS = geometry(mode).colors
@@ -87,7 +89,7 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
 
   return (
     <div className="card history" style={{ '--cols': COLORS.length } as React.CSSProperties}>
-      <h3>Moves</h3>
+      <h3>{title}</h3>
       {items.length === 0 ? (
         <p className="muted">No moves yet. {colorName(mode, 0)} starts.</p>
       ) : (
@@ -95,9 +97,9 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
           <div className="mt-row mt-head">
             <span />
             {COLORS.map(c => (
-              <span key={c} style={pc(mode, c)} title={`${who(room, mode, c)} (${colorName(mode, c)})`}>
+              <span key={c} style={pc(mode, c)} title={`${names(c)} (${colorName(mode, c)})`}>
                 <i className="dot on" />
-                {who(room, mode, c)}
+                {names(c)}
               </span>
             ))}
           </div>
@@ -107,8 +109,8 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
                 const o = game.out[item.c]!
                 return (
                   <p key={`o${item.c}`} className="mt-out">
-                    {who(room, mode, item.c)} ({colorName(mode, item.c)}): {OUT_SHORT[o.reason].toLowerCase()}
-                    {o.by !== undefined ? ` by ${who(room, mode, o.by)}` : ''}
+                    {names(item.c)} ({colorName(mode, item.c)}): {OUT_SHORT[o.reason].toLowerCase()}
+                    {o.by !== undefined ? ` by ${names(o.by)}` : ''}
                   </p>
                 )
               }
@@ -118,12 +120,22 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
                   {item.cells.map((i, c) => {
                     if (i === null) return <span key={c} />
                     const m = game.history[i]
+                    const mark = marks?.[i]
+                    // Narrow columns: the mark goes on the second line, where it can't be cut off.
+                    const below = mark && COLORS.length > 2
+                    const markEl = mark && <span className={`mv-mark ${MARK_CLASS[mark]}`}>{mark}</span>
                     return (
-                      <button key={c} className="mv" style={pc(mode, m.color)} title={m.text + (m.points ? ` (+${m.points})` : '') + (m.cost ? ` (spawned for ${m.cost} points)` : '')}
+                      <button key={c} className="mv" style={pc(mode, m.color)}
+                        title={m.text + (m.points ? ` (+${m.points})` : '') + (m.cost ? ` (spawned for ${m.cost} points)` : '') + (mark ? ` · ${MARK_NAME[mark]}` : '')}
                         aria-current={i === at - 1 ? 'step' : undefined} onClick={() => onGo(i + 1)}>
-                        <span className="mv-m"><MoveLabel mode={mode} m={m} mate={isMating(game, i)} /></span>
-                        {(m.ms !== undefined || m.cost) && (
+                        <span className="mv-m">
+                          <MoveLabel mode={mode} m={m} mate={isMating(game, i)} />
+                          {!below && markEl}
+                        </span>
+                        {(m.ms !== undefined || m.cost || below) && (
                           <small className="mv-t">
+                            {below && markEl}
+                            {below && (m.cost || m.ms !== undefined) ? ' ' : ''}
                             {m.cost ? <span className="spent" title="Points spent">−{m.cost}</span> : null}
                             {m.cost && m.ms !== undefined ? ' · ' : ''}
                             {m.ms !== undefined && <span title="Time taken">{spentText(m.ms)}</span>}
@@ -148,18 +160,19 @@ const Arrow = ({ d }: { d: string }) => (
   </svg>
 )
 
-/** First / back / forward / latest, under the board. */
-export function HistoryNav({ at, total, onGo }: { at: number; total: number; onGo: (ply: number) => void }) {
+/** First / back / forward / latest, under the board. In a review of a finished game, the latest is just the last move. */
+export function HistoryNav({ at, total, onGo, review = false }: { at: number; total: number; onGo: (ply: number) => void; review?: boolean }) {
   const past = at < total
+  const last = review ? 'Last move' : 'Back to the game'
   return (
-    <div className={`hnav${past ? ' past' : ''}`}>
+    <div className={`hnav${past && !review ? ' past' : ''}`}>
       <button aria-label="First position" title="First position (Home)" disabled={at === 0} onClick={() => onGo(0)}><Arrow d="M6 5v14M18 6l-7 6 7 6" /></button>
       <button aria-label="Previous move" title="Previous move (←)" disabled={at === 0} onClick={() => onGo(at - 1)}><Arrow d="M15 6l-6 6 6 6" /></button>
       <span className="hnav-label" aria-live="polite">
-        {past ? <>Move {at} of {total} <small>· view only</small></> : total ? `Move ${total}` : 'Start'}
+        {review ? (at ? `Move ${at} of ${total}` : 'Start') : past ? <>Move {at} of {total} <small>· view only</small></> : total ? `Move ${total}` : 'Start'}
       </span>
       <button aria-label="Next move" title="Next move (→)" disabled={!past} onClick={() => onGo(at + 1)}><Arrow d="M9 6l6 6-6 6" /></button>
-      <button aria-label="Back to the game" title="Back to the game (End)" disabled={!past} onClick={() => onGo(total)}><Arrow d="M18 5v14M6 6l7 6-7 6" /></button>
+      <button aria-label={last} title={`${last} (End)`} disabled={!past} onClick={() => onGo(total)}><Arrow d="M18 5v14M6 6l7 6-7 6" /></button>
     </div>
   )
 }

@@ -1,5 +1,10 @@
 {
-  "rewrites": [{ "source": "/g/:code", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/g/:code", "destination": "/index.html" },
+    { "source": "/analysis", "destination": "/index.html" },
+    { "source": "/local", "destination": "/index.html" },
+    { "source": "/clock", "destination": "/index.html" }
+  ],
   "headers": [
     {
       "source": "/assets/(.*)",

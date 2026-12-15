@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   type Color, type GameState, type Mode, type PieceType, applyMove, geometry, legalMoves, newGame, parseSquare, spawnPiece,
 } from '../engine/index.ts'
-import { type Action, think, wantsToEnd } from './search.ts'
+import { type Action, DECIDED, analyse, think, wantsToEnd } from './search.ts'
 
 /** A position with only the given pieces; players not listed as active are out. */
 function position(mode: Mode, pieces: [Color, PieceType, string][], active?: boolean[]): GameState {
@@ -69,6 +69,30 @@ describe('bot search', () => {
         const t = think(g, { ms: 1000 })
         const after = play(g, t.action)
         expect(after.out[victim]?.reason).toBe('checkmate')
+      })
+
+      it('scores the move played against the best one, for analysis', () => {
+        const g = newGame(mode)
+        const { color, square } = HANGING[mode]
+        const s = parseSquare(square, mode)
+        g.board[s] = { c: color, t: 'Q' }
+        const quiet = legalMoves(g, g.turn).find(m => m.to !== s && !g.board[m.to])!
+        const missed = analyse(g, { ms: 300, played: { kind: 'move', from: quiet.from, to: quiet.to } })
+        expect(missed.best.to).toBe(s)
+        expect(missed.score - missed.played!).toBeGreaterThanOrEqual(600)
+        const took = analyse(g, { ms: 300, played: missed.best })
+        expect(took.played).toBe(took.score)
+        expect(analyse(g, { ms: 100, played: null }).played).toBeNull()
+      })
+
+      it('scores a slower move below mate in one', () => {
+        const { pieces, active } = MATES[mode]
+        const g = position(mode, pieces, active)
+        const quiet = legalMoves(g, g.turn).find(m => g.board[m.from]!.t === 'K')!
+        const v = analyse(g, { ms: 300, played: { kind: 'move', from: quiet.from, to: quiet.to } })
+        expect(v.score).toBeGreaterThan(DECIDED)
+        // Two rooks against a lone king may still mate a little later.
+        expect(v.played!).toBeLessThan(v.score)
       })
 
       it('takes a queen left hanging', () => {
