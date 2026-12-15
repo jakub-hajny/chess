@@ -17,6 +17,17 @@ export const COLOR_NAMES = ['Red', 'Blue', 'Yellow', 'Green'] as const
 
 export type PieceType = 'P' | 'N' | 'B' | 'R' | 'Q' | 'K'
 
+/**
+ * What kind of game: four players on the cross board, free-for-all or in
+ * teams; ordinary chess for two (`duel`); or three players on the six-sided
+ * board (`tri`), free-for-all.
+ */
+export type Mode = 'ffa' | 'teams' | 'duel' | 'tri'
+export const MODES: readonly Mode[] = ['ffa', 'teams', 'duel', 'tri']
+export const isMode = (v: unknown): v is Mode => MODES.includes(v as Mode)
+/** Modes scored with points for captures and mates. */
+export const scored = (mode: Mode) => mode === 'ffa' || mode === 'tri'
+
 export interface Piece {
   /** Owner. */
   c: Color
@@ -67,19 +78,7 @@ export function toLocal(color: Color, s: number): [number, number] {
   }
 }
 
-/** A player's forward direction as [dr, dc]. */
-export function forward(color: Color): [number, number] {
-  return ([[1, 0], [0, 1], [-1, 0], [0, -1]] as const)[color] as [number, number]
-}
-
-/** The two diagonal pawn-capture directions as [dr, dc]. */
-export function pawnCaptures(color: Color): [number, number][] {
-  const [fr, fc] = forward(color)
-  // Forward plus one step sideways, either way.
-  return [[fr + fc, fc + fr], [fr - fc, fc - fr]]
-}
-
-const BACK: PieceType[] = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
+export const BACK: PieceType[] = ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
 /** Local file of the king and the two rooks at the start. */
 export const KING_FILE = 7
 export const ROOK_FILE_K = 10
@@ -98,12 +97,12 @@ export function startBoard(): Board {
   return b
 }
 
-/** Algebraic-style name: files a–n left to right, ranks 1–14 bottom to top. */
-export function squareName(s: number): string {
+/** Cross-board square name: files a–n left to right, ranks 1–14 bottom to top. */
+export function crossName(s: number): string {
   return String.fromCharCode(97 + colOf(s)) + (rowOf(s) + 1)
 }
 
-export function parseSquare(name: string): number {
+export function crossParse(name: string): number {
   const m = /^([a-n])(\d{1,2})$/.exec(name)
   if (!m) return -1
   const s = sq(Number(m[2]) - 1, m[1].charCodeAt(0) - 97)

@@ -1,17 +1,22 @@
 import { useState } from 'react'
-import { type Mode, startBoard } from '../engine/index.ts'
+import { type Mode, geometry } from '../engine/index.ts'
 import { CODE_RE } from '../protocol.ts'
 import { Board } from './Board.tsx'
 import { navigate } from './nav.ts'
 import { createRoom, setName, useRoom } from './net.ts'
 import { Rules } from './Rules.tsx'
 
-const START = startBoard()
+const MODE_CARDS: [Mode, string, string][] = [
+  ['ffa', 'Free-for-all', 'Four players on the cross board, points for captures and mates.'],
+  ['teams', '2v2 teams', 'Four players: Red & Yellow against Blue & Green.'],
+  ['duel', '1v1', 'Ordinary chess for two, white against black.'],
+  ['tri', '3 players', 'Three armies on a six-sided board, points for captures and mates.'],
+]
 
 export function ModePicker({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
   return (
     <div className="modes" role="radiogroup" aria-label="Game mode">
-      {([['ffa', 'Free-for-all', 'Everyone for themselves, points for captures and mates.'], ['teams', '2v2 teams', 'Partners sit opposite: Red & Yellow against Blue & Green.']] as const).map(([m, title, text]) => (
+      {MODE_CARDS.map(([m, title, text]) => (
         <button key={m} type="button" role="radio" aria-checked={mode === m} className="mode" onClick={() => onChange(m)}>
           <strong>{title}</strong>
           <span>{text}</span>
@@ -19,6 +24,13 @@ export function ModePicker({ mode, onChange }: { mode: Mode; onChange: (m: Mode)
       ))}
     </div>
   )
+}
+
+const HERO_LABEL: Record<Mode, string> = {
+  ffa: 'The starting position: four armies around a cross-shaped board',
+  teams: 'The starting position: four armies around a cross-shaped board',
+  duel: 'The starting position of an ordinary chess game',
+  tri: 'The starting position: three armies on a six-sided board',
 }
 
 export function Home() {
@@ -51,11 +63,11 @@ export function Home() {
     <main className="home">
       <section className="hero">
         <div className="hero-board">
-          <Board board={START} viewer={0} label="The starting position: four armies around a cross-shaped board" />
+          <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />
         </div>
         <div className="hero-text">
           <h1>Crossboard</h1>
-          <p className="lede">Chess for four, online. Start a game, send the link to three friends, and play from any browser.</p>
+          <p className="lede">Chess for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
 
           <form className="card" onSubmit={create}>
             <label className="field">

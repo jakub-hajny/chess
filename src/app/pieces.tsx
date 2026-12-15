@@ -23,7 +23,7 @@ const SHAPES: Record<PieceType, React.ReactNode> = {
   N: (
     <>
       <path d="M58 10l4 10c12 6 20 20 20 36 0 10-2 17-4 24H30c0-12 8-20 18-28-6 0-14 4-20 8-6 4-12 0-10-6l12-22c6-10 14-14 24-14Z" />
-      <circle cx="40" cy="34" r="3.2" fill="var(--outline)" stroke="none" />
+      <circle cx="40" cy="34" r="3.2" fill="currentColor" stroke="none" />
       {BASE}
     </>
   ),
@@ -55,13 +55,16 @@ const SHAPES: Record<PieceType, React.ReactNode> = {
   ),
 }
 
-/** A piece drawn into a 1×1 cell at (x, y) of the board's SVG. */
-export function PieceGlyph({ t, fill, x, y, faded }: { t: PieceType; fill: string; x: number; y: number; faded?: boolean }) {
+/** A piece drawn into a size×size box at (x, y) of the board's SVG. */
+export function PieceGlyph({ t, fill, line, x, y, size = 1, faded }: {
+  t: PieceType; fill: string; line?: string; x: number; y: number; size?: number; faded?: boolean
+}) {
   return (
     <g
-      transform={`translate(${x + 0.06} ${y + 0.04}) scale(0.0088)`}
+      transform={`translate(${x + 0.06 * size} ${y + 0.04 * size}) scale(${0.0088 * size})`}
       fill={fill}
-      stroke="var(--outline)"
+      stroke={line ?? 'var(--outline)'}
+      color={line ?? 'var(--outline)'}
       strokeWidth="4.5"
       strokeLinejoin="round"
       strokeLinecap="round"
@@ -74,10 +77,10 @@ export function PieceGlyph({ t, fill, x, y, faded }: { t: PieceType; fill: strin
 }
 
 /** A piece as a standalone icon, for buttons and labels. */
-export function PieceIcon({ t, fill, size = 32 }: { t: PieceType; fill: string; size?: number }) {
+export function PieceIcon({ t, fill, line, size = 32 }: { t: PieceType; fill: string; line?: string; size?: number }) {
   return (
     <svg viewBox="0 0 1 1" width={size} height={size} aria-hidden="true">
-      <PieceGlyph t={t} fill={fill} x={0} y={0} />
+      <PieceGlyph t={t} fill={fill} line={line} x={0} y={0} />
     </svg>
   )
 }

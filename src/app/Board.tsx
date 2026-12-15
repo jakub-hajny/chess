@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react'
-import {
-  type Board as BoardT, type Color, type Move, ALL_SQUARES, PROMOTION_RANK, fromLocal, onBoard, toLocal,
-} from '../engine/index.ts'
-import { PLAYER_FILL } from './colors.ts'
+import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, geometry } from '../engine/index.ts'
+import { accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceGlyph } from './pieces.tsx'
 
 interface Props {
+  mode: Mode
   board: BoardT
   /** Whose side is drawn at the bottom. */
   viewer: Color
@@ -14,7 +13,7 @@ interface Props {
   last?: { from: number; to: number; color: Color } | null
   /** Squares of kings in check. */
   checked?: number[]
-  /** Tint this player's promotion row, the line across the middle where their pawns promote. */
+  /** Tint the squares where this player's pawns promote. */
   promoFor?: Color | null
   /** A move lined up for this player's next turn, drawn striped. */
   premove?: { from: number; to: number } | null
@@ -27,40 +26,79 @@ interface Props {
   label?: string
 }
 
-/** Screen cell (x, y) of a square, with the viewer's side at the bottom. */
-function cell(viewer: Color, s: number): [number, number] {
-  const [lr, lf] = toLocal(viewer, s)
-  return [lf, 13 - lr]
+/** The board as one player sees it: every square's outline and middle, turned so their side is at the bottom. */
+interface View {
+  G: Geometry
+  poly: Pt[][]
+  points: string[]
+  center: Pt[]
+  /** Size of a piece drawn in each square. */
+  size: number[]
 }
 
-/** The promotion row as one band in screen cells: [x, y, width, height]. */
-function promoBand(viewer: Color, color: Color): [number, number, number, number] {
-  const cells = ALL_SQUARES.filter(s => toLocal(color, s)[0] === PROMOTION_RANK).map(s => cell(viewer, s))
-  const xs = cells.map(c => c[0])
-  const ys = cells.map(c => c[1])
-  const x = Math.min(...xs)
-  const y = Math.min(...ys)
-  return [x, y, Math.max(...xs) + 1 - x, Math.max(...ys) + 1 - y]
+const views = new Map<string, View>()
+
+function viewOf(mode: Mode, viewer: Color): View {
+  const G = geometry(mode)
+  const key = `${G.kind}:${viewer}`
+  const cached = views.get(key)
+  if (cached) return cached
+  const a = (-G.turn * viewer * Math.PI) / 180
+  const [cx, cy] = [G.width / 2, G.height / 2]
+  const round = (v: number) => Math.round(v * 1e4) / 1e4
+  const turn = ([x, y]: Pt): Pt => [
+    round(cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a)),
+    round(cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a)),
+  ]
+  const poly = G.poly.map(p => p.map(turn))
+  const view: View = {
+    G,
+    poly,
+    points: poly.map(p => p.map(q => q.join(',')).join(' ')),
+    center: G.center.map(turn),
+    // A square cell is filled by its piece; the bent cells of the six-sided board leave room to spare.
+    size: G.pieceSize.map(s => (G.kind === 'hex' ? Math.min(1.25, s * 1.18) : s)),
+  }
+  views.set(key, view)
+  return view
 }
 
-export function Board({ board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop, onCancel, label }: Props) {
+/** True if (x, y) lies inside a convex outline. */
+function inside(p: Pt[], x: number, y: number): boolean {
+  let sign = 0
+  for (let k = 0; k < p.length; k++) {
+    const [ax, ay] = p[k]
+    const [bx, by] = p[(k + 1) % p.length]
+    const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+    if (cross === 0) continue
+    if (sign === 0) sign = Math.sign(cross)
+    else if (Math.sign(cross) !== sign) return false
+  }
+  return true
+}
+
+/** An outline pulled in toward its middle, for rings drawn just inside a square. */
+function shrink(p: Pt[], c: Pt, by: number): string {
+  return p.map(([x, y]) => `${c[0] + (x - c[0]) * by},${c[1] + (y - c[1]) * by}`).join(' ')
+}
+
+export function Board({ mode, board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop, onCancel, label }: Props) {
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; dragging: boolean } | null>(null)
   const [drag, setDrag] = useState<{ s: number; x: number; y: number } | null>(null)
+  const v = viewOf(mode, viewer)
+  const { G } = v
 
-  const squareAt = (e: React.PointerEvent): [number, number, number] => {
+  const pointAt = (e: React.PointerEvent): [number, number] => {
     const r = svg.current!.getBoundingClientRect()
-    const x = ((e.clientX - r.left) / r.width) * 14
-    const y = ((e.clientY - r.top) / r.height) * 14
-    const cx = Math.floor(x)
-    const cy = Math.floor(y)
-    if (!onBoard(13 - cy, cx)) return [-1, x, y]
-    return [fromLocal(viewer, 13 - cy, cx), x, y]
+    return [((e.clientX - r.left) / r.width) * G.width, ((e.clientY - r.top) / r.height) * G.height]
   }
+  const squareAt = (x: number, y: number) => G.cells.find(s => inside(v.poly[s], x, y)) ?? -1
 
   const down = (e: React.PointerEvent) => {
     if (e.button !== 0) return
-    const [s, x, y] = squareAt(e)
+    const [x, y] = pointAt(e)
+    const s = squareAt(x, y)
     if (s < 0) return
     press.current = { s, x, y, dragging: false }
     svg.current!.setPointerCapture(e.pointerId)
@@ -69,7 +107,7 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
   const move = (e: React.PointerEvent) => {
     const p = press.current
     if (!p) return
-    const [, x, y] = squareAt(e)
+    const [x, y] = pointAt(e)
     if (!p.dragging) {
       if (Math.hypot(x - p.x, y - p.y) < 0.25 || !canDrag?.(p.s)) return
       p.dragging = true
@@ -83,7 +121,7 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
     press.current = null
     setDrag(null)
     if (!p) return
-    const [s] = squareAt(e)
+    const s = squareAt(...pointAt(e))
     if (p.dragging) {
       if (s >= 0 && s !== p.s) onDrop?.(p.s, s)
     } else if (s >= 0) onSquare?.(s)
@@ -95,14 +133,17 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
   }
 
   const targetSet = new Map(targets.map(m => [m.to, m]))
+  const zone = promoFor === null ? [] : G.cells.filter(s => G.pawn[promoFor]?.promotes[s])
+  const inZone = new Set(zone)
+  const piece = (s: number) => v.size[s]
 
   return (
     <svg
       ref={svg}
       className="board"
-      viewBox="0 0 14 14"
+      viewBox={`0 0 ${G.width} ${G.height}`}
       role="img"
-      aria-label={label ?? 'Four-player chess board'}
+      aria-label={label ?? 'Chess board'}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
@@ -113,57 +154,55 @@ export function Board({ board, viewer, selected, targets = [], last, checked = [
         onCancel?.()
       }}
     >
-      {ALL_SQUARES.map(s => {
-        const [x, y] = cell(viewer, s)
-        const dark = (x + y) % 2 === 1
-        return <rect key={s} x={x} y={y} width="1" height="1" fill={dark ? 'var(--sq-dark)' : 'var(--sq-light)'} />
+      {G.cells.map(s => {
+        const fill = G.shade[s] ? 'var(--sq-dark)' : 'var(--sq-light)'
+        // The thin edge in the square's own color closes hairline gaps between neighbors.
+        return <polygon key={s} data-s={s} points={v.points[s]} fill={fill} stroke={fill} strokeWidth="0.02" />
       })}
-      {promoFor !== null && (() => {
-        const [x, y, w, h] = promoBand(viewer, promoFor)
-        const across = w > h
-        return (
-          <g className="promo-row" pointerEvents="none">
-            <title>Your pawns promote on this row</title>
-            <rect x={x} y={y} width={w} height={h} fill={PLAYER_FILL[promoFor]} opacity="0.2" />
-            <path d={across ? `M${x} ${y}h${w}M${x} ${y + h}h${w}` : `M${x} ${y}v${h}M${x + w} ${y}v${h}`}
-              stroke={PLAYER_FILL[promoFor]} strokeWidth="0.05" strokeDasharray="0.2 0.12" opacity="0.9" />
-          </g>
-        )
-      })()}
-      {last && [...new Set([last.from, last.to])].map(s => {
-        const [x, y] = cell(viewer, s)
-        return <rect key={'l' + s} x={x} y={y} width="1" height="1" fill={PLAYER_FILL[last.color]} opacity="0.3" />
-      })}
-      {premove && [premove.from, premove.to].map(s => {
-        const [x, y] = cell(viewer, s)
-        return (
-          <g key={'p' + s} className="premove" pointerEvents="none">
-            <rect x={x} y={y} width="1" height="1" fill="url(#premove)" />
-            <rect x={x + 0.04} y={y + 0.04} width="0.92" height="0.92" fill="none" stroke="var(--premove)" strokeWidth="0.06" rx="0.06" />
-          </g>
-        )
-      })}
-      {checked.map(s => {
-        const [x, y] = cell(viewer, s)
-        return <circle key={'c' + s} cx={x + 0.5} cy={y + 0.5} r="0.5" fill="url(#check)" />
-      })}
-      {selected != null && selected >= 0 && (() => {
-        const [x, y] = cell(viewer, selected)
-        return <rect x={x + 0.04} y={y + 0.04} width="0.92" height="0.92" fill="none" stroke="var(--select)" strokeWidth="0.08" rx="0.08" />
-      })()}
+      {promoFor !== null && zone.length > 0 && (
+        <g className="promo-row" pointerEvents="none">
+          <title>Your pawns promote here</title>
+          {zone.map(s => <polygon key={s} points={v.points[s]} fill={accentOf(mode, promoFor)} opacity="0.2" />)}
+          {zone.flatMap(s => G.nb[s].map((t, k) => {
+            if (t < 0 || inZone.has(t)) return null
+            const [a, b] = [v.poly[s][k], v.poly[s][(k + 1) % 4]]
+            return <line key={`${s}:${k}`} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={accentOf(mode, promoFor)}
+              strokeWidth="0.05" strokeDasharray="0.2 0.12" opacity="0.9" />
+          }))}
+        </g>
+      )}
+      {last && [...new Set([last.from, last.to])].map(s => (
+        <polygon key={'l' + s} points={v.points[s]} fill={mode === 'duel' ? 'var(--last-move)' : accentOf(mode, last.color)} opacity={mode === 'duel' ? 0.5 : 0.3} />
+      ))}
+      {premove && [premove.from, premove.to].map(s => (
+        <g key={'p' + s} className="premove" pointerEvents="none">
+          <polygon points={v.points[s]} fill="url(#premove)" />
+          <polygon points={shrink(v.poly[s], v.center[s], 0.9)} fill="none" stroke="var(--premove)" strokeWidth="0.06" strokeLinejoin="round" />
+        </g>
+      ))}
+      {checked.map(s => <circle key={'c' + s} cx={v.center[s][0]} cy={v.center[s][1]} r={piece(s) * 0.55} fill="url(#check)" />)}
+      {selected != null && selected >= 0 && (
+        <polygon points={shrink(v.poly[selected], v.center[selected], 0.88)} fill="none" stroke="var(--select)" strokeWidth="0.08" strokeLinejoin="round" />
+      )}
       {board.map((p, s) => {
         if (!p || drag?.s === s) return null
-        const [x, y] = cell(viewer, s)
-        return <PieceGlyph key={s} t={p.t} fill={p.d ? 'var(--dead)' : PLAYER_FILL[p.c]} x={x} y={y} faded={p.d} />
+        const [x, y] = v.center[s]
+        const size = piece(s)
+        return (
+          <PieceGlyph key={s} t={p.t} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)}
+            x={x - size / 2} y={y - size / 2} size={size} faded={p.d} />
+        )
       })}
       {[...targetSet.keys()].map(s => {
-        const [x, y] = cell(viewer, s)
+        const [x, y] = v.center[s]
+        const size = piece(s)
         return board[s]
-          ? <circle key={'t' + s} cx={x + 0.5} cy={y + 0.5} r="0.44" fill="none" stroke="var(--hint)" strokeWidth="0.08" pointerEvents="none" />
-          : <circle key={'t' + s} cx={x + 0.5} cy={y + 0.5} r="0.15" fill="var(--hint)" pointerEvents="none" />
+          ? <circle key={'t' + s} cx={x} cy={y} r={0.44 * size} fill="none" stroke="var(--hint)" strokeWidth={0.08 * size} pointerEvents="none" />
+          : <circle key={'t' + s} cx={x} cy={y} r={0.15 * size} fill="var(--hint)" pointerEvents="none" />
       })}
       {drag && board[drag.s] && (
-        <PieceGlyph t={board[drag.s]!.t} fill={PLAYER_FILL[board[drag.s]!.c]} x={drag.x - 0.5} y={drag.y - 0.6} />
+        <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
+          x={drag.x - 0.5} y={drag.y - 0.6} />
       )}
       <defs>
         <pattern id="premove" width="0.3" height="0.3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">

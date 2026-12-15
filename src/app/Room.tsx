@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  type Color, type GameState, type Promo, type Snapshot, COLORS, COLOR_NAMES, PROMOS,
-  canClaimEnd, inCheck, kingSquare, legalMovesFrom, partner, premoveTargets, replay, spawnSquares, squareName, startBoard,
+  type Color, type GameState, type Mode, type Promo, type Snapshot, PROMOS,
+  canClaimEnd, colorName, colorsOf, geometry, inCheck, kingSquare, legalMovesFrom, partner, premoveTargets, replay, scored,
+  spawnSquares, squareName,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { Board } from './Board.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
-import { OUT_SHORT, PLAYER_FILL } from './colors.ts'
+import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker } from './Home.tsx'
 import { connect, disconnect, send, setName, setPremove, showError, useRoom } from './net.ts'
@@ -14,8 +15,6 @@ import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
 import { clockLong } from './time.ts'
-
-const START = startBoard()
 
 function useNow(ticking: boolean) {
   const [now, setNow] = useState(() => Date.now())
@@ -27,8 +26,21 @@ function useNow(ticking: boolean) {
   return now
 }
 
-const who = (room: RoomView, c: Color) => room.seats[c]?.name || COLOR_NAMES[c]
-const listNames = (cs: Color[]) => cs.map(c => COLOR_NAMES[c]).join(' & ')
+/** The mode being played, or about to be. */
+const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
+const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
+const listNames = (mode: Mode, cs: Color[]) => cs.map(c => colorName(mode, c)).join(' & ')
+
+const BOARD_LABEL: Record<Mode, string> = {
+  ffa: 'Four-player chess board', teams: 'Four-player chess board', duel: 'Chess board', tri: 'Six-sided board for three players',
+}
+
+/** Where a player's name card goes, counted clockwise from the viewer: in the board's empty corners, or above and below it. */
+function placeOf(mode: Mode, side: number): string {
+  if (mode === 'duel') return side === 0 ? 'strip' : 'strip top'
+  if (mode === 'tri') return ['s0', 's2', 's3'][side] + ' hex'
+  return `s${side}`
+}
 
 export function Room({ code }: { code: string }) {
   useEffect(() => {
@@ -98,8 +110,10 @@ export function Room({ code }: { code: string }) {
     return <main className="message"><p>{conn === 'retrying' ? 'Can’t reach the game server. Retrying…' : 'Joining game…'}</p></main>
   }
 
+  const mode = modeOf(room)
+  const G = geometry(mode)
   const shown = snaps?.[at] ?? null
-  const board = shown?.board ?? START
+  const board = shown?.board ?? G.setup
   const viewer: Color = seat ?? 0
   const live = !!game && !game.result
   // An earlier position is for looking only.
@@ -163,6 +177,18 @@ export function Room({ code }: { code: string }) {
     send({ t: 'sit', seat: c, name: name.trim() })
   }
 
+  // Name cards: in the board's empty corners, or for 1v1 above and below it.
+  const n = G.colors.length
+  const plates = G.colors.map(c => {
+    const side = (c - viewer + n) % n
+    const place = placeOf(mode, side)
+    return {
+      el: <Plate key={c} room={room} game={game} snap={shown} now={!past} color={c} place={place} seat={seat} onSit={sit} />,
+      top: place === 'strip top',
+      below: place === 'strip',
+    }
+  })
+
   return (
     <main className="room">
       <header className="bar">
@@ -173,16 +199,19 @@ export function Room({ code }: { code: string }) {
       </header>
 
       <div className="table">
-        <div className={`board-col${game ? ' with-nav' : ''}`}>
-        <div className={`board-wrap${past ? ' past' : ''}`}>
+        <div className={`board-col ${G.kind}${game ? ' with-nav' : ''}`}>
+        {plates.filter(p => p.top).map(p => p.el)}
+        <div className={`board-wrap ${G.kind}${past ? ' past' : ''}`}>
           <Board
+            mode={mode}
+            label={BOARD_LABEL[mode]}
             board={board}
             viewer={viewer}
             selected={selected}
             targets={targets}
             last={lastMove ? { from: lastMove.from, to: lastMove.to, color: lastMove.color } : null}
             checked={shown?.checked ?? []}
-            promoFor={seat}
+            promoFor={mode === 'duel' ? null : seat}
             premove={past ? null : premove}
             onCancel={() => {
               setSelected(null)
@@ -193,14 +222,14 @@ export function Room({ code }: { code: string }) {
             onDragStart={s => setSelected(s)}
             onDrop={onDrop}
           />
-          {COLORS.map(c => <Plate key={c} room={room} game={game} snap={shown} now={!past} color={c} viewer={viewer} seat={seat} onSit={sit} />)}
+          {plates.filter(p => !p.top && !p.below).map(p => p.el)}
           {promo && !past && seat !== null && (
             <div className="promo" role="dialog" aria-label="Promote to">
               <p>Promote to</p>
               <div>
                 {PROMOS.map((p: Promo) => (
                   <button key={p} aria-label={p} onClick={() => { send({ t: 'move', ...promo, promo: p }); setPromo(null); setSelected(null) }}>
-                    <PieceIcon t={p} fill={PLAYER_FILL[seat]} size={48} />
+                    <PieceIcon t={p} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={48} />
                   </button>
                 ))}
               </div>
@@ -208,6 +237,7 @@ export function Room({ code }: { code: string }) {
             </div>
           )}
         </div>
+        {plates.filter(p => p.below).map(p => p.el)}
         {game && <HistoryNav at={at} total={total} onGo={go} />}
         </div>
 
@@ -236,18 +266,19 @@ export function Room({ code }: { code: string }) {
  * A player's name card, drawn in the cut-away corner on their right. It shows
  * the position on the board: when looking back, the score and turn back then.
  */
-function Plate({ room, game, snap, now, color, viewer, seat, onSit }: {
+function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   room: RoomView; game: GameState | null; snap: Snapshot | null; now: boolean
-  color: Color; viewer: Color; seat: Color | null; onSit: (c: Color) => void
+  color: Color; place: string; seat: Color | null; onSit: (c: Color) => void
 }) {
-  const side = (color - viewer + 4) % 4
+  const mode = modeOf(room)
   const s = room.seats[color]
-  const style = { '--pc': PLAYER_FILL[color] } as React.CSSProperties
+  const style = { '--pc': accentOf(mode, color) } as React.CSSProperties
+  const name = colorName(mode, color)
 
   if (!s) {
     return (
-      <button className={`plate s${side} empty`} style={style} onClick={() => onSit(color)} disabled={room.phase !== 'lobby'}>
-        <span className="pcolor">{COLOR_NAMES[color]}</span>
+      <button className={`plate ${place} empty`} style={style} onClick={() => onSit(color)} disabled={room.phase !== 'lobby'}>
+        <span className="pcolor">{name}</span>
         <span className="sit">{seat === color ? '' : 'Sit here'}</span>
       </button>
     )
@@ -267,14 +298,14 @@ function Plate({ room, game, snap, now, color, viewer, seat, onSit }: {
   }
 
   return (
-    <div className={`plate s${side}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={style}>
+    <div className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={style}>
       <span className="pcolor">
         <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />
-        {seat === color ? 'You' : COLOR_NAMES[color]}
-        {timed && game.mode === 'ffa' && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
+        <span className="pclabel">{seat === color ? 'You' : name}</span>
+        {timed && scored(mode) && snap && <b className="pscore" title="Points">{snap.scores[color]}</b>}
       </span>
       <span className="pname" title={s.name}>{s.name}</span>
-      {!timed && game?.mode === 'ffa' && snap && <span className="score">{snap.scores[color]}</span>}
+      {!timed && game && scored(mode) && snap && <span className="score">{snap.scores[color]}</span>}
       {timed && <ClockFace game={game} color={color} />}
       {status && <span className="pstatus">{status}</span>}
       {room.phase === 'lobby' && !s.online && seat !== null && seat !== color && (
@@ -285,7 +316,8 @@ function Plate({ room, game, snap, now, color, viewer, seat, onSit }: {
 }
 
 function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | null; name: string; nameInput: React.RefObject<HTMLInputElement | null> }) {
-  const filled = room.seats.filter(Boolean).length
+  const n = colorsOf(room.mode).length
+  const filled = room.seats.slice(0, n).filter(Boolean).length
   const [copied, setCopied] = useState(false)
   const link = `${location.origin}/g/${room.code}`
 
@@ -306,15 +338,15 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   return (
     <>
       <div className="card">
-        <h2>{filled === 4 ? 'Everyone’s here' : `Waiting for players: ${filled} of 4`}</h2>
+        <h2>{filled === n ? 'Everyone’s here' : `Waiting for players: ${filled} of ${n}`}</h2>
         <label className="field">
           <span>Your name</span>
           <input ref={nameInput} value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub"
             onChange={e => setName(e.target.value)} onBlur={rename} onKeyDown={e => e.key === 'Enter' && rename()} />
         </label>
         {seat === null
-          ? <p className="muted">Pick a free seat in a corner of the board.</p>
-          : <p className="muted">You’re {COLOR_NAMES[seat]}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
+          ? <p className="muted">{room.mode === 'duel' ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
+          : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
       </div>
 
       <div className="card">
@@ -331,7 +363,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <ModePicker mode={room.mode} onChange={m => (seat === null ? showError('Take a seat to change the mode.') : send({ t: 'mode', mode: m }))} />
       </div>
 
-      {room.mode === 'ffa' && (
+      {scored(room.mode) && (
         <div className="card">
           <h3>Spawn pieces with points</h3>
           <SpawnPicker spawn={room.spawn} onChange={c => (seat === null ? showError('Take a seat to change this.') : send({ t: 'costs', spawn: c }))} />
@@ -343,11 +375,18 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <ClockPicker clock={room.clock} onChange={c => (seat === null ? showError('Take a seat to change the time.') : send({ t: 'clock', clock: c }))} />
       </div>
 
-      <button className="primary" disabled={filled < 4 || seat === null} onClick={() => send({ t: 'start' })}>
-        {filled < 4 ? 'Start when all 4 seats are taken' : 'Start game'}
+      <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
+        {filled < n ? `Start when ${n === 2 ? 'both' : `all ${n}`} seats are taken` : 'Start game'}
       </button>
     </>
   )
+}
+
+const MODE_LINE: Record<Mode, string> = {
+  ffa: 'Free-for-all',
+  teams: `Teams: ${listNames('teams', [0, 2])} vs ${listNames('teams', [1, 3])}`,
+  duel: '1v1',
+  tri: 'Three players, free-for-all',
 }
 
 function GamePanel({ room, game, seat, at, onGo, shop }: {
@@ -363,42 +402,43 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
   const waited = away ? serverNow - Math.max(turnSeat.awaySince ?? 0, room.turnSince ?? 0) : 0
   const left = Math.ceil((AWAY_LIMIT_MS - waited) / 1000)
   const inGame = seat !== null && game.active[seat] && !game.result
-  const agreed = COLORS.filter(c => game.active[c] && game.agreed[c]).length
-  const stillIn = COLORS.filter(c => game.active[c]).length
+  const mode = game.mode
+  const agreed = colorsOf(mode).filter(c => game.active[c] && game.agreed[c]).length
+  const stillIn = colorsOf(mode).filter(c => game.active[c]).length
 
   let headline: string
   let detail = ''
   if (game.result) {
     const w = game.result.winners
     if (!w.length) headline = 'Draw'
-    else if (game.mode === 'teams') headline = `${listNames(w)} win`
+    else if (game.mode === 'teams') headline = `${listNames(mode, w)} win`
     else if (w.length === 1) headline = `${who(room, w[0])} wins`
     else headline = `Tie: ${w.map(c => who(room, c)).join(', ')}`
-    if (seat !== null && w.includes(seat)) headline = w.length > 1 && game.mode === 'ffa' ? 'You share the win' : 'You win!'
+    if (seat !== null && w.includes(seat)) headline = w.length > 1 && scored(mode) ? 'You share the win' : 'You win!'
     detail = game.result.reason
   } else if (seat !== null && game.turn === seat) {
     headline = 'Your move'
     if (inCheck(game, seat)) detail = 'You’re in check.'
   } else {
     headline = `${who(room, game.turn)} to move`
-    detail = COLOR_NAMES[game.turn]
+    detail = colorName(mode, game.turn)
     if (seat !== null && !game.active[seat]) detail += ' · you’re out, watching the rest'
   }
 
   return (
     <>
-      <div className="card status" style={{ '--pc': game.result ? 'var(--ink)' : PLAYER_FILL[game.turn] } as React.CSSProperties}>
+      <div className="card status" style={{ '--pc': game.result ? 'var(--ink)' : accentOf(mode, game.turn) } as React.CSSProperties}>
         <h2>{headline}</h2>
         {detail && <p>{detail}</p>}
         {premove && premoved && seat !== null && (
           <p className="premove-note">
-            <PieceIcon t={premoved.t} fill={PLAYER_FILL[seat]} size={20} />
-            <span>Premove {squareName(premove.from)} → {squareName(premove.to)}, played on your turn.</span>
+            <PieceIcon t={premoved.t} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={20} />
+            <span>Premove {squareName(premove.from, mode)} → {squareName(premove.to, mode)}, played on your turn.</span>
             <button className="link" onClick={() => setPremove(null)}>Cancel</button>
           </p>
         )}
         <p className="muted">
-          {game.mode === 'ffa' ? 'Free-for-all' : `Teams: ${listNames([0, 2])} vs ${listNames([1, 3])}`}
+          {MODE_LINE[mode]}
           {game.clock ? ` · ${clockLong(game.clock)}` : ''}
           {seat !== null && game.mode === 'teams' && ` · your partner is ${who(room, partner(seat))}`}
         </p>
@@ -421,7 +461,7 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
             <button className="primary" onClick={() => send({ t: 'claim' })}>End the game now (you lead by 20+)</button>
           )}
           <button className="secondary" onClick={() => send({ t: 'agree', on: !game.agreed[seat] })}>
-            {game.agreed[seat] ? 'Withdraw offer to end' : game.mode === 'teams' ? 'Offer a draw' : 'Offer to end the game'}
+            {game.agreed[seat] ? 'Withdraw offer to end' : scored(mode) ? 'Offer to end the game' : 'Offer a draw'}
           </button>
           {agreed > 0 && <p className="muted">{agreed} of {stillIn} agree to end. A move cancels the offers.</p>}
           {confirm ? (

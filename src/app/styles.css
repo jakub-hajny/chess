@@ -19,6 +19,12 @@
   --hint: rgba(29, 22, 34, 0.38);
   --select: #1d1622;
   --premove: #5b3f86;
+  /* 1v1 */
+  --white: #f6f1e7;
+  --black: #2c2433;
+  --black-line: #d9cfe3;
+  --black-accent: #9a8fa8;
+  --last-move: #e0b93c;
 }
 * { box-sizing: border-box; min-width: 0; }
 html { -webkit-text-size-adjust: 100%; }
@@ -125,6 +131,9 @@ input {
 .table { max-width: 1240px; margin: 0 auto; padding: 0 16px 32px; display: grid; gap: 20px; }
 .board-col { --side: min(100%, calc(100dvh - 72px)); display: grid; gap: 8px; justify-items: center; align-content: start; }
 .board-col.with-nav { --side: min(100%, calc(100dvh - 72px - 56px)); }
+/* 1v1: a name strip above and below the board. */
+.board-col.square { --side: min(100%, calc(100dvh - 72px - 116px)); }
+.board-col.square.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px)); }
 .board-wrap { position: relative; width: var(--side); aspect-ratio: 1; container-type: inline-size; }
 .board-wrap.past .board { filter: saturate(0.75) brightness(0.92); }
 .panel { display: flex; flex-direction: column; gap: 12px; }
@@ -144,6 +153,17 @@ input {
 .plate.s1 { left: 0; bottom: 0; }
 .plate.s2 { left: 0; top: 0; }
 .plate.s3 { right: 0; top: 0; }
+/* The six-sided board leaves a smaller triangle in each corner. */
+.plate.hex { width: calc(18.4% - 2cqi); height: calc(18.1% - 2cqi); }
+.plate.strip {
+  position: static; width: var(--side); height: auto; margin: 0; padding: 6px 12px; border-radius: 10px; font-size: 15px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 14px; align-items: center;
+}
+.plate.strip .pcolor, .plate.strip .sit { grid-area: 1 / 1; }
+.plate.strip .pname, .plate.strip.empty .sit { grid-area: 2 / 1; }
+.plate.strip .pstatus { grid-area: 1 / 2 / 3 / 3; }
+.plate.strip .clock { grid-area: 1 / 3 / 3 / 4; margin: 0; min-width: 5.2em; font-size: 1.35em; }
+.plate.strip.turn { box-shadow: 0 0 0 4px color-mix(in srgb, var(--pc) 35%, transparent); }
 .plate.turn { border-color: var(--pc); box-shadow: 0 0 0 0.7cqi color-mix(in srgb, var(--pc) 35%, transparent); }
 .plate.out { opacity: 0.6; }
 .plate.empty { border-style: dashed; color: var(--ink); align-items: flex-start; }
@@ -153,7 +173,8 @@ input {
 .score { font-family: Unbounded, sans-serif; font-size: 1.8em; line-height: 1.1; }
 .pstatus { color: var(--pc); font-weight: 600; }
 .plate.out .pstatus { color: var(--muted); }
-.pscore { margin-inline-start: auto; padding-inline-start: 0.4em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.pclabel { overflow: hidden; text-overflow: ellipsis; }
+.pscore { flex: none; margin-inline-start: auto; padding-inline-start: 0.4em; color: var(--ink); font-variant-numeric: tabular-nums; }
 .clock {
   align-self: stretch; margin-top: 0.2em; padding: 0.1em 0.4em; border-radius: 0.5em; background: var(--well);
   font-weight: 700; font-size: 1.5em; line-height: 1.25; text-align: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
@@ -166,6 +187,7 @@ input {
   .plate { gap: 0; padding-block: 0.6cqi; }
   .plate .pname { font-size: 1.05em; }
   .plate .clock { font-size: 1.3em; line-height: 1.15; margin-top: 0.1em; }
+  .plate.hex { padding-inline: 1.2cqi; }
 }
 .sit { font-weight: 600; font-size: 1.1em; }
 .dot { display: inline-block; flex: none; width: 0.6em; height: 0.6em; border-radius: 50%; margin-inline-end: 0.4em; border: 1.5px solid var(--muted); }
@@ -201,7 +223,9 @@ input {
 
 /* Move table: one row per round, one column per player. */
 .history { gap: 6px; }
-.mt-row { display: grid; grid-template-columns: 1.9em repeat(4, minmax(0, 1fr)); gap: 2px; align-items: center; }
+.mt-row { display: grid; grid-template-columns: 1.9em repeat(var(--cols, 4), minmax(0, 1fr)); gap: 2px; align-items: center; }
+.sqn { white-space: nowrap; }
+.rdot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin: 0 0.15em 0.1em 0.05em; vertical-align: middle; }
 .mt-head { font-size: 12px; color: var(--muted); padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .mt-head span { display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
 .mt-body { position: relative; max-height: 300px; overflow-y: auto; margin-inline: -4px; padding-inline: 4px; }

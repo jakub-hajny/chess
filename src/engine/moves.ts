@@ -1,9 +1,7 @@
-import {
-  type Board, type Color, type PieceType, COLORS, KING_FILE, PROMOTION_RANK, ROOK_FILE_K, ROOK_FILE_Q,
-  colOf, forward, fromLocal, onBoard, pawnCaptures, rowOf, sq, toLocal,
-} from './board.ts'
+import type { Board, Color, Mode, PieceType } from './board.ts'
+import { type Geometry, geometry } from './geometry.ts'
 
-export type Mode = 'ffa' | 'teams'
+export type { Mode } from './board.ts'
 export type Promo = 'Q' | 'R' | 'B' | 'N'
 
 export interface Move {
@@ -12,6 +10,14 @@ export interface Move {
   promo?: Promo
   /** Set on castling moves: kingside or queenside. */
   castle?: 'K' | 'Q'
+  /** En passant: the square of the pawn taken. */
+  ep?: number
+}
+
+/** A pawn that has just moved two squares, in 1v1: it can be taken en passant on `to`. */
+export interface EnPassant {
+  to: number
+  pawn: number
 }
 
 /** What move generation needs to know about a game. */
@@ -22,20 +28,17 @@ export interface Position {
   active: boolean[]
   /** [kingside, queenside] castling still allowed, by color. */
   castling: [boolean, boolean][]
+  /** 1v1 only. */
+  ep?: EnPassant | null
 }
 
-const KNIGHT: [number, number][] = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]]
-const DIAG: [number, number][] = [[1, 1], [1, -1], [-1, 1], [-1, -1]]
-const ORTH: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
-const ALL8 = [...DIAG, ...ORTH]
-const SLIDERS: [[number, number][], PieceType[]][] = [[DIAG, ['B', 'Q']], [ORTH, ['R', 'Q']]]
 export const PROMOS: Promo[] = ['Q', 'R', 'B', 'N']
 
 export const partner = (c: Color) => ((c + 2) % 4) as Color
 
 /** Colors whose pieces can check `me` and whose pieces `me` may capture. */
 export function opponents(pos: Position, me: Color): Color[] {
-  return COLORS.filter(c => c !== me && pos.active[c] && !(pos.mode === 'teams' && c === partner(me)))
+  return geometry(pos.mode).colors.filter(c => c !== me && pos.active[c] && !(pos.mode === 'teams' && c === partner(me)))
 }
 
 function canCapture(pos: Position, me: Color, s: number): boolean {
@@ -45,47 +48,36 @@ function canCapture(pos: Position, me: Color, s: number): boolean {
   return p.c !== me && !(pos.mode === 'teams' && p.c === partner(me))
 }
 
-const step = (s: number, dr: number, dc: number): number => {
-  const r = rowOf(s) + dr
-  const c = colOf(s) + dc
-  return onBoard(r, c) ? sq(r, c) : -1
-}
-
-/** Colors in `by` that have a live piece attacking square `s`. */
-export function attackersOf(board: Board, s: number, by: readonly Color[]): Color[] {
+function attackers(G: Geometry, board: Board, s: number, by: readonly Color[]): Color[] {
   const found = new Set<Color>()
-  const live = (t: number, types: PieceType[]) => {
+  const live = (t: number, a: PieceType, b?: PieceType) => {
     const p = board[t]
-    if (p && !p.d && by.includes(p.c) && types.includes(p.t)) found.add(p.c)
+    if (p && !p.d && by.includes(p.c) && (p.t === a || p.t === b)) found.add(p.c)
   }
-  for (const [dr, dc] of KNIGHT) {
-    const t = step(s, dr, dc)
-    if (t >= 0) live(t, ['N'])
-  }
-  for (const [dr, dc] of ALL8) {
-    const t = step(s, dr, dc)
-    if (t >= 0) live(t, ['K'])
-  }
+  for (const t of G.knight[s]) live(t, 'N')
+  for (const t of G.king[s]) live(t, 'K')
   for (const c of by) {
-    for (const [dr, dc] of pawnCaptures(c)) {
-      // A pawn of color c attacks s from the square one capture-step behind it.
-      const t = step(s, -dr, -dc)
-      const p = t >= 0 ? board[t] : null
+    for (const t of G.pawn[c]?.from[s] ?? []) {
+      const p = board[t]
       if (p && !p.d && p.c === c && p.t === 'P') found.add(c)
     }
   }
-  for (const [dirs, types] of SLIDERS) {
-    for (const [dr, dc] of dirs) {
-      let t = step(s, dr, dc)
-      while (t >= 0 && !board[t]) t = step(t, dr, dc)
-      if (t >= 0) live(t, types)
+  for (const [rays, a] of [[G.rook[s], 'R'], [G.bishop[s], 'B']] as const) {
+    for (const ray of rays) {
+      const t = ray.find(t => board[t])
+      if (t !== undefined) live(t, a, 'Q')
     }
   }
   return [...found]
 }
 
-export const isAttacked = (board: Board, s: number, by: readonly Color[]) =>
-  by.length > 0 && attackersOf(board, s, by).length > 0
+/** Colors in `by` that have a live piece attacking square `s`. */
+export function attackersOf(mode: Mode, board: Board, s: number, by: readonly Color[]): Color[] {
+  return attackers(geometry(mode), board, s, by)
+}
+
+export const isAttacked = (mode: Mode, board: Board, s: number, by: readonly Color[]) =>
+  by.length > 0 && attackers(geometry(mode), board, s, by).length > 0
 
 export function kingSquare(board: Board, color: Color): number {
   return board.findIndex(p => !!p && !p.d && p.c === color && p.t === 'K')
@@ -93,21 +85,20 @@ export function kingSquare(board: Board, color: Color): number {
 
 export function inCheck(pos: Position, color: Color): boolean {
   const k = kingSquare(pos.board, color)
-  return k >= 0 && isAttacked(pos.board, k, opponents(pos, color))
+  return k >= 0 && isAttacked(pos.mode, pos.board, k, opponents(pos, color))
 }
 
 /** Board after a move, without any rule checks. */
-export function playOnBoard(board: Board, m: Move): Board {
+export function playOnBoard(mode: Mode, board: Board, m: Move): Board {
   const b = board.slice()
   const piece = b[m.from]!
   b[m.from] = null
   b[m.to] = m.promo ? { c: piece.c, t: m.promo, p: true } : piece
+  if (m.ep !== undefined) b[m.ep] = null
   if (m.castle) {
-    const lf = m.castle === 'K' ? ROOK_FILE_K : ROOK_FILE_Q
-    const rf = m.castle === 'K' ? KING_FILE + 1 : KING_FILE - 1
-    const rookFrom = fromLocal(piece.c, 0, lf)
-    b[fromLocal(piece.c, 0, rf)] = b[rookFrom]
-    b[rookFrom] = null
+    const side = geometry(mode).castle[piece.c].sides[m.castle === 'K' ? 0 : 1]
+    b[side.rookTo] = b[side.rook]
+    b[side.rook] = null
   }
   return b
 }
@@ -116,45 +107,62 @@ export function playOnBoard(board: Board, m: Move): Board {
 export function pseudoMoves(pos: Position, from: number): Move[] {
   const piece = pos.board[from]
   if (!piece || piece.d) return []
+  const G = geometry(pos.mode)
   const me = piece.c
   const out: Move[] = []
-  const add = (to: number) => out.push({ from, to })
-  const free = (t: number) => t >= 0 && !pos.board[t]
-  const target = (t: number) => t >= 0 && (!pos.board[t] || canCapture(pos, me, t))
+  // Where a diagonal splits, two rays share their first squares.
+  const seen = new Set<number>()
+  const add = (to: number) => {
+    if (seen.has(to)) return
+    seen.add(to)
+    out.push({ from, to })
+  }
+  const target = (t: number) => !pos.board[t] || canCapture(pos, me, t)
+  const slide = (rays: number[][]) => {
+    for (const ray of rays) {
+      for (const t of ray) {
+        if (!pos.board[t]) add(t)
+        else {
+          if (canCapture(pos, me, t)) add(t)
+          break
+        }
+      }
+    }
+  }
 
   switch (piece.t) {
     case 'N':
-      for (const [dr, dc] of KNIGHT) { const t = step(from, dr, dc); if (target(t)) add(t) }
+      for (const t of G.knight[from]) if (target(t)) add(t)
       break
-    case 'B': case 'R': case 'Q': {
-      const dirs = piece.t === 'B' ? DIAG : piece.t === 'R' ? ORTH : ALL8
-      for (const [dr, dc] of dirs) {
-        let t = step(from, dr, dc)
-        while (free(t)) { add(t); t = step(t, dr, dc) }
-        if (t >= 0 && canCapture(pos, me, t)) add(t)
-      }
+    case 'B':
+      slide(G.bishop[from])
       break
-    }
-    case 'K': {
-      for (const [dr, dc] of ALL8) { const t = step(from, dr, dc); if (target(t)) add(t) }
+    case 'R':
+      slide(G.rook[from])
+      break
+    case 'Q':
+      slide(G.rook[from])
+      slide(G.bishop[from])
+      break
+    case 'K':
+      for (const t of G.king[from]) if (target(t)) add(t)
       out.push(...castles(pos, me, from))
       break
-    }
     case 'P': {
-      const [fr, fc] = forward(me)
+      const pawn = G.pawn[me]
       const pushTo = (to: number) => {
-        if (toLocal(me, to)[0] === PROMOTION_RANK) for (const promo of PROMOS) out.push({ from, to, promo })
+        if (pawn.promotes[to]) for (const promo of PROMOS) out.push({ from, to, promo })
         else add(to)
       }
-      const one = step(from, fr, fc)
-      if (free(one)) {
+      const one = pawn.push[from]
+      if (one >= 0 && !pos.board[one]) {
         pushTo(one)
-        const two = step(one, fr, fc)
-        if (toLocal(me, from)[0] === 1 && free(two)) pushTo(two)
+        const two = pawn.double[from]
+        if (two >= 0 && !pos.board[two]) pushTo(two)
       }
-      for (const [dr, dc] of pawnCaptures(me)) {
-        const t = step(from, dr, dc)
-        if (t >= 0 && canCapture(pos, me, t)) pushTo(t)
+      for (const t of pawn.caps[from]) {
+        if (canCapture(pos, me, t)) pushTo(t)
+        else if (pos.ep && pos.ep.to === t && pos.board[pos.ep.pawn]?.c !== me) out.push({ from, to: t, ep: pos.ep.pawn })
       }
       break
     }
@@ -166,7 +174,7 @@ export function pseudoMoves(pos: Position, from: number): Move[] {
  * Squares a piece could be premoved to while others are moving. The other
  * players' pieces may still move, so it looks through them: its moves on a
  * board holding only its owner's pieces and the grey ones, which never move,
- * plus both of a pawn's capture diagonals. Whether the move is still allowed
+ * plus all of a pawn's capture squares. Whether the move is still allowed
  * is checked when the turn comes.
  */
 export function premoveTargets(pos: Position, from: number): number[] {
@@ -174,30 +182,27 @@ export function premoveTargets(pos: Position, from: number): number[] {
   if (!piece || piece.d) return []
   const me = piece.c
   const board = pos.board.map(p => (p && !p.d && p.c !== me ? null : p))
-  const out = new Set(pseudoMoves({ ...pos, board }, from).map(m => m.to))
+  const out = new Set(pseudoMoves({ ...pos, board, ep: null }, from).map(m => m.to))
   if (piece.t === 'P') {
-    for (const [dr, dc] of pawnCaptures(me)) {
-      const t = step(from, dr, dc)
-      if (t >= 0 && (!board[t] || board[t]!.d)) out.add(t)
-    }
+    for (const t of geometry(pos.mode).pawn[me].caps[from]) if (!board[t] || board[t]!.d) out.add(t)
   }
   return [...out]
 }
 
 function castles(pos: Position, me: Color, from: number): Move[] {
   const out: Move[] = []
-  if (from !== fromLocal(me, 0, KING_FILE)) return out
+  const castle = geometry(pos.mode).castle[me]
+  if (!castle || from !== castle.king) return out
   const opp = opponents(pos, me)
-  if (isAttacked(pos.board, from, opp)) return out
-  const sides: ['K' | 'Q', number, number][] = [['K', ROOK_FILE_K, 1], ['Q', ROOK_FILE_Q, -1]]
-  sides.forEach(([side, rookFile, dir], i) => {
-    if (!pos.castling[me][i]) return
-    const rook = pos.board[fromLocal(me, 0, rookFile)]
+  if (isAttacked(pos.mode, pos.board, from, opp)) return out
+  castle.sides.forEach((side, i) => {
+    if (!pos.castling[me]?.[i]) return
+    const rook = pos.board[side.rook]
     if (!rook || rook.d || rook.c !== me || rook.t !== 'R') return
-    for (let f = KING_FILE + dir; f !== rookFile; f += dir) if (pos.board[fromLocal(me, 0, f)]) return
+    if (side.empty.some(s => pos.board[s])) return
     // The king may not pass through an attacked square; landing is checked with every other move.
-    if (isAttacked(pos.board, fromLocal(me, 0, KING_FILE + dir), opp)) return
-    out.push({ from, to: fromLocal(me, 0, KING_FILE + 2 * dir), castle: side })
+    if (isAttacked(pos.mode, pos.board, side.pass, opp)) return
+    out.push({ from, to: side.kingTo, castle: i === 0 ? 'K' : 'Q' })
   })
   return out
 }
@@ -206,11 +211,11 @@ function castles(pos: Position, me: Color, from: number): Move[] {
 export function isSafe(pos: Position, m: Move): boolean {
   const me = pos.board[m.from]!.c
   const captured = pos.board[m.to]
-  const b = playOnBoard(pos.board, m)
+  const b = playOnBoard(pos.mode, pos.board, m)
   // Taking a king knocks that player out, so their pieces stop attacking.
   const gone = captured && !captured.d && captured.t === 'K' ? captured.c : -1
   const k = kingSquare(b, me)
-  return k >= 0 && !isAttacked(b, k, opponents(pos, me).filter(c => c !== gone))
+  return k >= 0 && !isAttacked(pos.mode, b, k, opponents(pos, me).filter(c => c !== gone))
 }
 
 export function legalMovesFrom(pos: Position, from: number): Move[] {

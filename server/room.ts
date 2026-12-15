@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import {
-  type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError, SQUARES,
-  agreeEnd, applyMove, claimEnd, flag, flagAt, newGame, removePlayer, resign, spawnPiece,
+  type Clock, type Color, type GameState, type Mode, type SpawnCosts, PROMOS, RuleError,
+  agreeEnd, applyMove, claimEnd, colorsOf, flag, flagAt, geometry, isMode, newGame, removePlayer, resign, spawnPiece,
 } from '../src/engine/index.ts'
 import {
   AWAY_LIMIT_MS, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, NAME_MAX, type RoomView, type ServerMsg, isClock,
@@ -34,8 +34,9 @@ interface Tag {
 const IDLE_MS = 7 * 24 * 3600 * 1000
 const MAX_MSG = 2048
 
-const isColor = (v: unknown): v is Color => v === 0 || v === 1 || v === 2 || v === 3
-const isSquareIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SQUARES
+/** A seat that exists in this mode: 4 for the cross board, 2 for 1v1, 3 for the six-sided board. */
+const isSeat = (mode: Mode, v: unknown): v is Color => Number.isInteger(v) && (v as number) >= 0 && (v as number) < colorsOf(mode).length
+const isSquareIndex = (mode: Mode, v: unknown): v is number => Number.isInteger(v) && !!geometry(mode).isCell[v as number]
 
 class Refused extends Error {}
 
@@ -209,6 +210,28 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcast(ws)
   }
 
+  /**
+   * After the mode changes in the lobby: players in seats the new mode doesn't
+   * have move to a free seat, or stand up if there's none.
+   */
+  private reseat() {
+    const r = this.room!
+    const n = colorsOf(r.mode).length
+    for (let i = n; i < r.seats.length; i++) {
+      const s = r.seats[i]
+      if (!s) continue
+      r.seats[i] = null
+      const free = r.seats.findIndex((x, j) => j < n && !x)
+      if (free >= 0) r.seats[free] = s
+      const seat = free >= 0 ? (free as Color) : null
+      for (const ws of this.ctx.getWebSockets()) {
+        if (this.tag(ws).seat !== i) continue
+        ws.serializeAttachment({ seat } satisfies Tag)
+        this.send(ws, { t: 'you', seat, token: seat === null ? null : s.token })
+      }
+    }
+  }
+
   private seated(ws: WebSocket): Color {
     const { seat } = this.tag(ws)
     if (seat === null || !this.room!.seats[seat]) throw new Refused('Take a seat first.')
@@ -243,7 +266,7 @@ export class GameRoom extends DurableObject<Env> {
       }
       case 'sit': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
-        if (!isColor(msg.seat)) return
+        if (!isSeat(r.mode, msg.seat)) return
         const name = String(msg.name ?? '').trim().slice(0, NAME_MAX)
         if (!name) throw new Refused('Enter your name first.')
         const mine = this.tag(ws).seat
@@ -266,8 +289,9 @@ export class GameRoom extends DurableObject<Env> {
       case 'mode': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
-        if (msg.mode !== 'ffa' && msg.mode !== 'teams') return
+        if (!isMode(msg.mode)) return
         r.mode = msg.mode
+        this.reseat()
         break
       }
       case 'clock': {
@@ -287,7 +311,8 @@ export class GameRoom extends DurableObject<Env> {
       case 'start': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
-        if (r.seats.some(s => !s)) throw new Refused('All four seats must be taken.')
+        const n = colorsOf(r.mode).length
+        if (r.seats.slice(0, n).some(s => !s)) throw new Refused(`All ${n} seats must be taken.`)
         r.phase = 'playing'
         r.game = null
         this.setGame(newGame(r.mode, r.clock, Date.now(), r.spawn))
@@ -296,7 +321,7 @@ export class GameRoom extends DurableObject<Env> {
       case 'move': {
         const seat = this.seated(ws)
         const g = this.playing()
-        if (!isSquareIndex(msg.from) || !isSquareIndex(msg.to)) return
+        if (!isSquareIndex(g.mode, msg.from) || !isSquareIndex(g.mode, msg.to)) return
         const promo = PROMOS.find(p => p === msg.promo)
         this.setGame(applyMove(g, seat, { from: msg.from, to: msg.to, ...(promo ? { promo } : {}) }, Date.now()))
         break
@@ -304,8 +329,9 @@ export class GameRoom extends DurableObject<Env> {
       case 'spawn': {
         const seat = this.seated(ws)
         const piece = PROMOS.find(p => p === msg.piece)
-        if (!piece || !isSquareIndex(msg.to)) return
-        this.setGame(spawnPiece(this.playing(), seat, { piece, to: msg.to }, Date.now()))
+        const g = this.playing()
+        if (!piece || !isSquareIndex(g.mode, msg.to)) return
+        this.setGame(spawnPiece(g, seat, { piece, to: msg.to }, Date.now()))
         break
       }
       case 'resign':
@@ -319,7 +345,7 @@ export class GameRoom extends DurableObject<Env> {
         break
       case 'remove': {
         this.seated(ws)
-        if (!isColor(msg.seat) || !r.seats[msg.seat]) return
+        if (!isSeat(r.game?.mode ?? r.mode, msg.seat) || !r.seats[msg.seat]) return
         if (this.online(msg.seat)) throw new Refused('That player is still connected.')
         if (r.phase === 'lobby') {
           r.seats[msg.seat] = null

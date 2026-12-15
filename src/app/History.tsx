@@ -1,31 +1,38 @@
 import { useEffect, useRef } from 'react'
-import { type Color, type GameState, type MoveRecord, COLORS, COLOR_NAMES, colOf, isMating, squareName } from '../engine/index.ts'
+import { type Color, type GameState, type Mode, type MoveRecord, colorName, geometry, isMating } from '../engine/index.ts'
 import type { RoomView } from '../protocol.ts'
-import { OUT_SHORT, PLAYER_FILL } from './colors.ts'
+import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceIcon } from './pieces.tsx'
 import { spentText } from './time.ts'
 
-const pc = (c: Color) => ({ '--pc': PLAYER_FILL[c] }) as React.CSSProperties
-const who = (room: RoomView, c: Color) => room.seats[c]?.name || COLOR_NAMES[c]
+const pc = (mode: Mode, c: Color) => ({ '--pc': accentOf(mode, c) }) as React.CSSProperties
+const who = (room: RoomView, mode: Mode, c: Color) => room.seats[c]?.name || colorName(mode, c)
+
+/** A square as the move list shows it; on the six-sided board, with a dot in the color of the third it's in. */
+function Square({ mode, s }: { mode: Mode; s: number }) {
+  const G = geometry(mode)
+  const region = G.region[s]
+  if (region < 0) return <>{G.short[s]}</>
+  return (
+    <span className="sqn" title={G.name[s]}>
+      <i className="rdot" style={{ background: accentOf(mode, region as Color) }} />{G.short[s]}
+    </span>
+  )
+}
 
 /** A move in short form: piece icon, × for a capture, target square, + or #. */
-function MoveLabel({ m, mate }: { m: MoveRecord; mate: boolean }) {
+function MoveLabel({ mode, m, mate }: { mode: Mode; m: MoveRecord; mate: boolean }) {
   const mark = mate ? '#' : m.checks.length ? '+' : ''
+  const icon = (t: MoveRecord['piece']) => <PieceIcon t={t} fill={fillOf(mode, m.color)} line={lineOf(mode, m.color)} size={17} />
   if (m.castle) return <>{m.castle === 'K' ? 'O-O' : 'O-O-O'}{mark}</>
-  if (m.spawn) {
-    return (
-      <>
-        <PieceIcon t={m.piece} fill={PLAYER_FILL[m.color]} size={17} />@{squareName(m.to)}{mark}
-      </>
-    )
-  }
+  if (m.spawn) return <>{icon(m.piece)}@<Square mode={mode} s={m.to} />{mark}</>
   return (
     <>
-      {m.piece !== 'P' && <PieceIcon t={m.piece} fill={PLAYER_FILL[m.color]} size={17} />}
-      {m.piece === 'P' && m.captured && String.fromCharCode(97 + colOf(m.from))}
+      {m.piece !== 'P' && icon(m.piece)}
+      {m.piece === 'P' && m.captured && geometry(mode).file[m.from]}
       {m.captured && '×'}
-      {squareName(m.to)}
-      {m.promo && <>=<PieceIcon t={m.promo} fill={PLAYER_FILL[m.color]} size={17} /></>}
+      <Square mode={mode} s={m.to} />
+      {m.promo && <>={icon(m.promo)}</>}
       {mark}
       {m.points > 0 && <sup>+{m.points}</sup>}
     </>
@@ -37,6 +44,8 @@ type Item = { kind: 'round'; n: number; cells: (number | null)[] } | { kind: 'ou
 /** Moves laid out by round, one column per player, like a score sheet. */
 export function MoveTable({ game, room, at, onGo }: { game: GameState; room: RoomView; at: number; onGo: (ply: number) => void }) {
   const body = useRef<HTMLDivElement>(null)
+  const mode = game.mode
+  const COLORS = geometry(mode).colors
 
   // Keep the move being shown in view, scrolling only the table.
   useEffect(() => {
@@ -64,11 +73,11 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
         items.push({ kind: 'out', c })
       })
   let row: Extract<Item, { kind: 'round' }> | null = null
-  let prev = 4
+  let prev = COLORS.length
   game.history.forEach((m, i) => {
     if (!row || m.color <= prev) {
       outsUpTo(i)
-      row = { kind: 'round', n: (row?.n ?? 0) + 1, cells: [null, null, null, null] }
+      row = { kind: 'round', n: (row?.n ?? 0) + 1, cells: COLORS.map(() => null) }
       items.push(row)
     }
     row.cells[m.color] = i
@@ -77,18 +86,18 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
   outsUpTo(Infinity)
 
   return (
-    <div className="card history">
+    <div className="card history" style={{ '--cols': COLORS.length } as React.CSSProperties}>
       <h3>Moves</h3>
       {items.length === 0 ? (
-        <p className="muted">No moves yet. Red starts.</p>
+        <p className="muted">No moves yet. {colorName(mode, 0)} starts.</p>
       ) : (
         <>
           <div className="mt-row mt-head">
             <span />
             {COLORS.map(c => (
-              <span key={c} style={pc(c)} title={`${who(room, c)} (${COLOR_NAMES[c]})`}>
+              <span key={c} style={pc(mode, c)} title={`${who(room, mode, c)} (${colorName(mode, c)})`}>
                 <i className="dot on" />
-                {who(room, c)}
+                {who(room, mode, c)}
               </span>
             ))}
           </div>
@@ -98,8 +107,8 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
                 const o = game.out[item.c]!
                 return (
                   <p key={`o${item.c}`} className="mt-out">
-                    {who(room, item.c)} ({COLOR_NAMES[item.c]}): {OUT_SHORT[o.reason].toLowerCase()}
-                    {o.by !== undefined ? ` by ${who(room, o.by)}` : ''}
+                    {who(room, mode, item.c)} ({colorName(mode, item.c)}): {OUT_SHORT[o.reason].toLowerCase()}
+                    {o.by !== undefined ? ` by ${who(room, mode, o.by)}` : ''}
                   </p>
                 )
               }
@@ -110,9 +119,9 @@ export function MoveTable({ game, room, at, onGo }: { game: GameState; room: Roo
                     if (i === null) return <span key={c} />
                     const m = game.history[i]
                     return (
-                      <button key={c} className="mv" style={pc(m.color)} title={m.text + (m.points ? ` (+${m.points})` : '') + (m.cost ? ` (spawned for ${m.cost} points)` : '')}
+                      <button key={c} className="mv" style={pc(mode, m.color)} title={m.text + (m.points ? ` (+${m.points})` : '') + (m.cost ? ` (spawned for ${m.cost} points)` : '')}
                         aria-current={i === at - 1 ? 'step' : undefined} onClick={() => onGo(i + 1)}>
-                        <span className="mv-m"><MoveLabel m={m} mate={isMating(game, i)} /></span>
+                        <span className="mv-m"><MoveLabel mode={mode} m={m} mate={isMating(game, i)} /></span>
                         {(m.ms !== undefined || m.cost) && (
                           <small className="mv-t">
                             {m.cost ? <span className="spent" title="Points spent">−{m.cost}</span> : null}

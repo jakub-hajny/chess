@@ -1,5 +1,5 @@
 import { type Page, expect, test } from '@playwright/test'
-import { type Color, COLOR_NAMES, parseSquare, toLocal } from '../src/engine/index.ts'
+import { type Color, COLOR_NAMES, type Mode, parseSquare, toLocal } from '../src/engine/index.ts'
 import { GAME_SERVER } from '../playwright.config.ts'
 import type { RoomView } from '../src/protocol.ts'
 
@@ -17,19 +17,40 @@ async function play(page: Page, viewer: Color, from: string, to: string) {
   await clickSquare(page, viewer, to)
 }
 
+/** Click a square by name, on any board: each square is drawn as a shape marked with its index. */
+async function tap(page: Page, mode: Mode, name: string) {
+  const s = parseSquare(name, mode)
+  if (s < 0) throw new Error(`no square ${name}`)
+  await page.locator(`svg.board polygon[data-s="${s}"]`).click()
+}
+
 /** Send raw messages to the game server, as a modified page could. */
 async function rawSocket(code: string, token?: string) {
   const ws = new WebSocket(`ws://localhost:${GAME_SERVER}/rooms/${code}/ws`)
   const errors: string[] = []
   let room: RoomView | null = null
+  let seat: Color | null | undefined
   ws.onmessage = e => {
     const m = JSON.parse(String(e.data))
     if (m.t === 'error') errors.push(m.msg)
     if (m.t === 'state') room = m.room
+    if (m.t === 'you') seat = m.seat
   }
   await new Promise(resolve => (ws.onopen = resolve))
   ws.send(JSON.stringify({ t: 'hello', token }))
-  return { ws, errors, room: () => room, send: (m: object) => ws.send(JSON.stringify(m)) }
+  return { ws, errors, room: () => room, seat: () => seat, send: (m: object) => ws.send(JSON.stringify(m)) }
+}
+
+/** A page that creates a game in a mode and takes the first seat. */
+async function host(page: Page, mode: string, name: string, color: string) {
+  await page.goto('/')
+  await page.getByPlaceholder('e.g. Jakub').fill(name)
+  await page.getByRole('radio', { name: new RegExp(`^${mode}`) }).click()
+  await page.getByRole('button', { name: 'Create a game' }).click()
+  await page.waitForURL(/\/g\/[A-Z2-9]{6}$/)
+  await page.getByRole('button', { name: `${color} Sit here` }).click()
+  await expect(page.getByText(`You’re ${color}.`)).toBeVisible()
+  return page.url().split('/').pop()!
 }
 
 test('four players join, play, reconnect and finish a game', async ({ browser }) => {
@@ -253,4 +274,85 @@ test('a premove is played the moment your turn comes, if it still can be', async
   await expect(note).toHaveCount(0)
   await expect(red.locator('.mv')).toHaveCount(8)
   bots.forEach(b => b.ws.close())
+})
+
+test('1v1: an ordinary game of chess, played to checkmate', async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage()
+  const code = await host(page, '1v1', 'Ana', 'White')
+  await expect(page.getByRole('heading', { name: 'Waiting for players: 1 of 2' })).toBeVisible()
+  const black = await rawSocket(code)
+  black.send({ t: 'sit', seat: 1, name: 'Ben' })
+  await page.getByRole('button', { name: 'Start game' }).click()
+
+  // White at the bottom, Black on a strip above the board.
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await expect(page.locator('.plate.strip.top')).toContainText('Ben')
+  const sq = (n: string) => parseSquare(n, 'duel')
+
+  await tap(page, 'duel', 'f2')
+  await tap(page, 'duel', 'f3')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  black.send({ t: 'move', from: sq('e7'), to: sq('e5') })
+  await tap(page, 'duel', 'g2')
+  await tap(page, 'duel', 'g4')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  black.send({ t: 'move', from: sq('d8'), to: sq('h4') })
+
+  await expect(page.getByRole('heading', { name: 'Ben wins' })).toBeVisible()
+  await expect(page.getByText('White was checkmated by Black.')).toBeVisible()
+  await expect(page.locator('.mt-head span[title]')).toHaveText(['Ana', 'Ben'])
+  await expect(page.locator('.mv')).toHaveText([/^f3/, /^e5/, /^g4/, /^h4#/])
+  await expect(page.locator('.plate.strip:not(.top) .pstatus')).toHaveText('Checkmated')
+  black.ws.close()
+})
+
+test('3 players: pieces meet and capture through the middle of the six-sided board', async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage()
+  const code = await host(page, '3 players', 'Ana', 'Red')
+  const [blue, yellow] = await Promise.all([rawSocket(code), rawSocket(code)])
+  blue.send({ t: 'sit', seat: 1, name: 'Ben' })
+  yellow.send({ t: 'sit', seat: 2, name: 'Cleo' })
+  await expect(page.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
+  await page.getByRole('button', { name: 'Start game' }).click()
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  await expect(page.locator('.plate.hex')).toHaveCount(3)
+  const sq = (n: string) => parseSquare(n, 'tri')
+
+  // Red, then Blue, then Yellow: clockwise.
+  await tap(page, 'tri', 'Red e2')
+  await tap(page, 'tri', 'Red e4')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  blue.send({ t: 'move', from: sq('Blue e2'), to: sq('Blue e4') })
+  await expect(page.getByRole('heading', { name: 'Cleo to move' })).toBeVisible()
+  yellow.send({ t: 'move', from: sq('Yellow d2'), to: sq('Yellow d4') })
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+
+  // Red's e-pawn is blocked by Yellow's pawn straight ahead, but takes Blue's across the centre point.
+  await tap(page, 'tri', 'Red e4')
+  await expect(page.locator('svg.board circle[stroke="var(--hint)"]')).toHaveCount(1)
+  await tap(page, 'tri', 'Blue e4')
+  await expect(page.locator('.mv[title="Red e4xBlue e4 (+1)"]')).toBeVisible()
+  await expect(page.locator('.plate.s0 .pscore')).toHaveText('1')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  for (const s of [blue, yellow]) s.ws.close()
+})
+
+test('changing the mode in the lobby moves players into seats the new mode has', async () => {
+  const res = await fetch(`http://localhost:${GAME_SERVER}/rooms`, { method: 'POST', body: JSON.stringify({ mode: 'ffa' }) })
+  const { code } = (await res.json()) as { code: string }
+  const [ana, cleo, dan] = await Promise.all([rawSocket(code), rawSocket(code), rawSocket(code)])
+  ana.send({ t: 'sit', seat: 0, name: 'Ana' })
+  cleo.send({ t: 'sit', seat: 2, name: 'Cleo' })
+  dan.send({ t: 'sit', seat: 3, name: 'Dan' })
+  await expect.poll(() => ana.room()?.seats.filter(Boolean).length).toBe(3)
+
+  // 1v1 has two seats: Cleo moves to the free one, and Dan has to watch.
+  ana.send({ t: 'mode', mode: 'duel' })
+  await expect.poll(() => ana.room()?.seats.map(s => s?.name ?? null)).toEqual(['Ana', 'Cleo', null, null])
+  await expect.poll(() => [cleo.seat(), dan.seat()]).toEqual([1, null])
+  dan.send({ t: 'sit', seat: 2, name: 'Dan' })
+  ana.send({ t: 'start' })
+  await expect.poll(() => ana.room()?.game?.mode).toBe('duel')
+  expect(ana.room()!.game!.active).toEqual([true, true])
+  for (const s of [ana, cleo, dan]) s.ws.close()
 })

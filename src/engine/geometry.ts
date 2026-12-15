@@ -1,0 +1,444 @@
+// Every board is a mesh of four-cornered cells: squares on the cross and the
+// 8×8 board, bent quadrilaterals on the six-sided board. Each board lists its
+// cells' corners and each player's frame (their back rank, their forward);
+// everything else is worked out from how the cells touch:
+//
+// - A rook steps across an edge and carries on through the opposite edge.
+// - A bishop steps through a corner to a cell of the same shade that shares
+//   only that corner, and carries on through the opposite corner. Where six
+//   cells meet, in the middle of the six-sided board, two cells of the same
+//   shade share that corner, so the diagonal splits and the bishop may take
+//   either branch.
+// - A knight makes one rook step then one bishop step onward, or the other
+//   way round, which in the middle of the six-sided board reaches more cells.
+// - A king makes one rook or bishop step.
+
+import {
+  BACK, type Board, COLORS, COLOR_NAMES, type Color, type Mode, PROMOTION_RANK, type PieceType, ROOK_FILE_K, ROOK_FILE_Q,
+  KING_FILE, SQUARES, colOf, crossName, fromLocal, isSquare, rowOf, toLocal,
+} from './board.ts'
+
+/** A point on the drawn board, y pointing down. */
+export type Pt = [number, number]
+
+export type BoardKind = 'cross' | 'square' | 'hex'
+
+export interface PawnTable {
+  /** The square one step forward, or -1. */
+  push: number[]
+  /** The square two steps forward from the pawns' starting row, or -1. */
+  double: number[]
+  /** Squares the pawn captures on. */
+  caps: number[][]
+  /** The reverse of caps: squares from which a pawn attacks this one. */
+  from: number[][]
+  /** Arriving here promotes. */
+  promotes: boolean[]
+}
+
+export interface CastleSide {
+  rook: number
+  kingTo: number
+  rookTo: number
+  /** Squares between king and rook, which must be empty. */
+  empty: number[]
+  /** The square the king crosses, which must not be attacked. */
+  pass: number
+}
+
+export interface Castle {
+  king: number
+  /** Kingside, then queenside: the same order as the castling rights. */
+  sides: [CastleSide, CastleSide]
+}
+
+export interface Geometry {
+  kind: BoardKind
+  /** Length of the board array; not every index need be a square. */
+  slots: number
+  /** The squares, in index order. */
+  cells: number[]
+  isCell: boolean[]
+  /** Players, in turn order. */
+  colors: Color[]
+  names: string[]
+  /** 1 for a dark square, 0 for a light one. */
+  shade: number[]
+  /** The square across each edge of a square (corners k and k+1), or -1. */
+  nb: number[][]
+  rook: number[][][]
+  bishop: number[][][]
+  knight: number[][]
+  king: number[][]
+  /** By color. */
+  pawn: PawnTable[]
+  castle: Castle[]
+  setup: Board
+  /** Where each player may place a spawned piece: their first two rows. */
+  spawnZone: number[][]
+  /** Square names: full (unique), short (as the move list shows it, beside the region dot on the six-sided board). */
+  name: string[]
+  short: string[]
+  /** File letter of a square, for pawn captures in the move list. */
+  file: string[]
+  /** Six-sided board: whose third of the board a square is in; -1 elsewhere. */
+  region: number[]
+  /** Drawing, with player 0 at the bottom: each square's corners and middle, and the size of a piece in it. */
+  poly: Pt[][]
+  center: Pt[]
+  pieceSize: number[]
+  /** Size of the drawing (from 0, 0). */
+  width: number
+  height: number
+  /** Degrees to turn the drawing by per seat, to bring a player's side to the bottom. */
+  turn: number
+}
+
+interface Spec {
+  kind: BoardKind
+  slots: number
+  colors: Color[]
+  names: string[]
+  corners: (Pt[] | null)[]
+  shade: (s: number) => number
+  /** A square in a player's own frame, or -1. */
+  local: (c: Color, lr: number, lf: number) => number
+  /** Local files of the back rank (8 of them), and of the king and rooks at the start. */
+  firstFile: number
+  kingFile: number
+  rookFileK: number
+  rookFileQ: number
+  /** A pawn's next square forward, given how cells join (`beyond(a, b)`: the square past b, coming from a). */
+  forward: (c: Color, s: number, beyond: (a: number, b: number) => number) => number
+  promotes: (c: Color, s: number) => boolean
+  startRow: (c: Color, s: number) => boolean
+  name: (s: number) => string
+  short: (s: number) => string
+  file: (s: number) => string
+  region: (s: number) => number
+  width: number
+  height: number
+  turn: number
+}
+
+function build(spec: Spec): Geometry {
+  const { slots, corners } = spec
+  const range = Array.from({ length: slots }, (_, i) => i)
+  const cells = range.filter(s => corners[s])
+  const isCell = range.map(s => !!corners[s])
+
+  // Corners that meet are the same point; name each point once.
+  const ids = new Map<string, number>()
+  const vid = ([x, y]: Pt) => {
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)}`
+    let v = ids.get(key)
+    if (v === undefined) ids.set(key, (v = ids.size))
+    return v
+  }
+  const verts: number[][] = range.map(s => (corners[s] ? corners[s]!.map(vid) : []))
+  const touching = new Map<number, number[]>()
+  for (const s of cells) {
+    for (const v of verts[s]) {
+      const list = touching.get(v)
+      if (list) list.push(s)
+      else touching.set(v, [s])
+    }
+  }
+
+  const shade = range.map(s => (isCell[s] ? spec.shade(s) : 0))
+  // Across edge k (corners k and k+1).
+  const nb: number[][] = range.map(s => verts[s].map((v, k) => {
+    const w = verts[s][(k + 1) % 4]
+    return touching.get(v)!.find(t => t !== s && verts[t].includes(w)) ?? -1
+  }))
+  // Through corner k: same-shade squares that share only that corner.
+  const diag: number[][][] = range.map(s => verts[s].map(v =>
+    touching.get(v)!.filter(t => t !== s && !nb[s].includes(t) && shade[t] === shade[s])))
+
+  const edgeTo = (t: number, s: number) => nb[t].indexOf(s)
+  const beyond = (a: number, b: number) => {
+    const j = edgeTo(b, a)
+    return j < 0 ? -1 : nb[b][(j + 2) % 4]
+  }
+
+  const rook = range.map(s => nb[s].flatMap((first) => {
+    if (first < 0) return []
+    const ray = [first]
+    let prev = s
+    let cur = first
+    for (;;) {
+      const next = beyond(prev, cur)
+      if (next < 0 || next === s || ray.includes(next)) break
+      ray.push(next)
+      prev = cur
+      cur = next
+    }
+    return [ray]
+  }))
+
+  // A diagonal can split, so a bishop's rays share their start where it does.
+  const bishop = range.map(s => {
+    const rays: number[][] = []
+    const walk = (cur: number, corner: number, path: number[]) => {
+      const next = diag[cur][corner].filter(t => t !== s && !path.includes(t))
+      if (!next.length) {
+        if (path.length) rays.push(path)
+        return
+      }
+      for (const t of next) {
+        const i = verts[t].indexOf(verts[cur][corner])
+        walk(t, (i + 2) % 4, [...path, t])
+      }
+    }
+    for (let k = 0; k < verts[s].length; k++) walk(s, k, [])
+    return rays
+  })
+
+  const knight = range.map(s => {
+    const out = new Set<number>()
+    nb[s].forEach(t => {
+      if (t < 0) return
+      const far = (edgeTo(t, s) + 2) % 4
+      for (const u of [...diag[t][far], ...diag[t][(far + 1) % 4]]) out.add(u)
+    })
+    verts[s].forEach((v, k) => {
+      for (const t of diag[s][k]) {
+        const i = verts[t].indexOf(v)
+        for (const e of [(i + 1) % 4, (i + 2) % 4]) if (nb[t][e] >= 0) out.add(nb[t][e])
+      }
+    })
+    out.delete(s)
+    return [...out]
+  })
+
+  const king = range.map(s => [...new Set([...nb[s].filter(t => t >= 0), ...diag[s].flat()])])
+
+  const pawn: PawnTable[] = []
+  const castle: Castle[] = []
+  const setup: Board = new Array(slots).fill(null)
+  const spawnZone: number[][] = []
+  for (const c of spec.colors) {
+    const push = range.map(s => (isCell[s] ? spec.forward(c, s, beyond) : -1))
+    const caps = range.map(s => {
+      const k = push[s] < 0 ? -1 : edgeTo(s, push[s])
+      return k < 0 ? [] : [...new Set([...diag[s][k], ...diag[s][(k + 1) % 4]])]
+    })
+    const from: number[][] = range.map(() => [])
+    caps.forEach((ts, s) => ts.forEach(t => from[t].push(s)))
+    pawn[c] = {
+      push,
+      double: range.map(s => (push[s] >= 0 && spec.startRow(c, s) ? beyond(s, push[s]) : -1)),
+      caps,
+      from,
+      promotes: range.map(s => isCell[s] && spec.promotes(c, s)),
+    }
+
+    const at = (f: number) => spec.local(c, 0, f)
+    const side = (rookFile: number, dir: number): CastleSide => {
+      const between: number[] = []
+      for (let f = spec.kingFile + dir; f !== rookFile; f += dir) between.push(at(f))
+      return {
+        rook: at(rookFile), kingTo: at(spec.kingFile + 2 * dir), rookTo: at(spec.kingFile + dir), empty: between, pass: at(spec.kingFile + dir),
+      }
+    }
+    castle[c] = { king: at(spec.kingFile), sides: [side(spec.rookFileK, 1), side(spec.rookFileQ, -1)] }
+
+    BACK.forEach((t: PieceType, i) => {
+      setup[spec.local(c, 0, spec.firstFile + i)] = { c, t }
+      setup[spec.local(c, 1, spec.firstFile + i)] = { c, t: 'P' }
+    })
+    spawnZone[c] = [0, 1].flatMap(lr => BACK.map((_, i) => spec.local(c, lr, spec.firstFile + i)))
+  }
+
+  const poly = range.map(s => corners[s] ?? [])
+  const center = poly.map(p => (p.length ? [p.reduce((a, q) => a + q[0], 0) / 4, p.reduce((a, q) => a + q[1], 0) / 4] as Pt : [0, 0] as Pt))
+  // The largest square-ish piece that sits inside the cell: twice the distance from its middle to the nearest edge.
+  const pieceSize = range.map(s => {
+    const p = poly[s]
+    if (!p.length) return 0
+    const [cx, cy] = center[s]
+    const d = p.map((a, k) => {
+      const b = p[(k + 1) % 4]
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      return Math.abs((b[0] - a[0]) * (a[1] - cy) - (a[0] - cx) * (b[1] - a[1])) / len
+    })
+    return 2 * Math.min(...d)
+  })
+
+  return {
+    kind: spec.kind, slots, cells, isCell, colors: spec.colors, names: spec.names, shade, nb,
+    rook, bishop, knight, king, pawn, castle, setup, spawnZone,
+    name: range.map(s => (isCell[s] ? spec.name(s) : '')),
+    short: range.map(s => (isCell[s] ? spec.short(s) : '')),
+    file: range.map(s => (isCell[s] ? spec.file(s) : '')),
+    region: range.map(s => (isCell[s] ? spec.region(s) : -1)),
+    poly, center, pieceSize, width: spec.width, height: spec.height, turn: spec.turn,
+  }
+}
+
+const letter = (i: number) => String.fromCharCode(97 + i)
+const squareCorners = (x: number, y: number): Pt[] => [[x, y + 1], [x + 1, y + 1], [x + 1, y], [x, y]]
+
+/** The four-player cross board (see board.ts for its frames). */
+function cross(): Geometry {
+  return build({
+    kind: 'cross',
+    slots: SQUARES,
+    colors: [...COLORS],
+    names: [...COLOR_NAMES],
+    corners: Array.from({ length: SQUARES }, (_, s) => (isSquare(s) ? squareCorners(colOf(s), 13 - rowOf(s)) : null)),
+    shade: s => ((rowOf(s) + colOf(s)) % 2 === 0 ? 1 : 0),
+    local: (c, lr, lf) => {
+      const s = fromLocal(c, lr, lf)
+      return lr >= 0 && lr < 14 && lf >= 0 && lf < 14 && isSquare(s) ? s : -1
+    },
+    firstFile: 3,
+    kingFile: KING_FILE,
+    rookFileK: ROOK_FILE_K,
+    rookFileQ: ROOK_FILE_Q,
+    forward: (c, s) => {
+      const [lr, lf] = toLocal(c, s)
+      const t = fromLocal(c, lr + 1, lf)
+      return lr < 13 && isSquare(t) ? t : -1
+    },
+    promotes: (c, s) => toLocal(c, s)[0] === PROMOTION_RANK,
+    startRow: (c, s) => toLocal(c, s)[0] === 1,
+    name: crossName,
+    short: crossName,
+    file: s => letter(colOf(s)),
+    region: () => -1,
+    width: 14,
+    height: 14,
+    turn: 90,
+  })
+}
+
+/** The ordinary 8×8 board. White's frame is the board itself; Black's is mirrored top to bottom, so both kings start on the e-file. */
+function square(): Geometry {
+  const local = (c: Color, lr: number, lf: number) =>
+    lr >= 0 && lr < 8 && lf >= 0 && lf < 8 ? (c === 0 ? lr : 7 - lr) * 8 + lf : -1
+  const rankOf = (c: Color, s: number) => (c === 0 ? s >> 3 : 7 - (s >> 3))
+  return build({
+    kind: 'square',
+    slots: 64,
+    colors: [0, 1],
+    names: ['White', 'Black'],
+    corners: Array.from({ length: 64 }, (_, s) => squareCorners(s % 8, 7 - (s >> 3))),
+    shade: s => (((s >> 3) + (s % 8)) % 2 === 0 ? 1 : 0),
+    local,
+    firstFile: 0,
+    kingFile: 4,
+    rookFileK: 7,
+    rookFileQ: 0,
+    forward: (c, s) => local(c, rankOf(c, s) + 1, s % 8),
+    promotes: (c, s) => rankOf(c, s) === 7,
+    startRow: (c, s) => rankOf(c, s) === 1,
+    name: s => letter(s % 8) + ((s >> 3) + 1),
+    short: s => letter(s % 8) + ((s >> 3) + 1),
+    file: s => letter(s % 8),
+    region: () => -1,
+    width: 8,
+    height: 8,
+    turn: 180,
+  })
+}
+
+/**
+ * The six-sided board for three. Each player owns a third of it: four rows of
+ * eight, set out like their half of an ordinary board, along one side of the
+ * hexagon, with the players on every other side. Each third is two bent
+ * quarters (files a–d and e–h) meeting the other thirds in the middle. A
+ * square is player * 32 + row * 8 + file in its owner's frame.
+ */
+function hex(): Geometry {
+  const R = 8
+  const mid: Pt = [8, 8]
+  // Math angles (y up), drawn with y down.
+  const vertex = (deg: number): Pt => [mid[0] + R * Math.cos((deg * Math.PI) / 180), mid[1] - R * Math.sin((deg * Math.PI) / 180)]
+  const half = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  const lerp4 = (q00: Pt, q10: Pt, q11: Pt, q01: Pt, u: number, v: number): Pt => [0, 1].map(i =>
+    (1 - u) * (1 - v) * q00[i] + u * (1 - v) * q10[i] + u * v * q11[i] + (1 - u) * v * q01[i]) as Pt
+
+  const corners: Pt[][] = []
+  for (let p = 0; p < 3; p++) {
+    // Player 0 along the bottom; then clockwise, the upper-left side, then the upper-right.
+    const turn = -120 * p
+    const left = vertex(240 + turn)
+    const right = vertex(300 + turn)
+    const side = half(left, right)
+    const leftSide = half(vertex(180 + turn), left)
+    const rightSide = half(right, vertex(360 + turn))
+    for (let lr = 0; lr < 4; lr++) {
+      for (let lf = 0; lf < 8; lf++) {
+        const [q00, q10, q11, q01] = lf < 4 ? [left, side, mid, leftSide] : [side, right, rightSide, mid]
+        const u0 = (lf % 4) / 4
+        const u1 = (lf % 4 + 1) / 4
+        const v0 = lr / 4
+        const v1 = (lr + 1) / 4
+        corners.push([lerp4(q00, q10, q11, q01, u0, v0), lerp4(q00, q10, q11, q01, u1, v0), lerp4(q00, q10, q11, q01, u1, v1), lerp4(q00, q10, q11, q01, u0, v1)])
+      }
+    }
+  }
+
+  const names = ['Red', 'Blue', 'Yellow']
+  const owner = (s: number) => Math.floor(s / 32)
+  const row = (s: number) => Math.floor(s / 8) % 4
+  const col = (s: number) => s % 8
+  const local = (c: Color, lr: number, lf: number) => (lr >= 0 && lr < 4 && lf >= 0 && lf < 8 ? c * 32 + lr * 8 + lf : -1)
+  const short = (s: number) => letter(col(s)) + (row(s) + 1)
+
+  return build({
+    kind: 'hex',
+    slots: 96,
+    colors: [0, 1, 2],
+    names,
+    corners,
+    shade: s => ((row(s) + col(s)) % 2 === 0 ? 1 : 0),
+    local,
+    firstFile: 0,
+    kingFile: 4,
+    rookFileK: 7,
+    rookFileQ: 0,
+    // In your own third a pawn heads for the middle, and past it, for the far edge of the third it's in.
+    forward: (c, s, beyond) => {
+      const p = owner(s) as Color
+      if (p !== c) return local(p, row(s) - 1, col(s))
+      return row(s) < 3 ? local(p, row(s) + 1, col(s)) : beyond(local(p, row(s) - 1, col(s)), s)
+    },
+    promotes: (c, s) => owner(s) !== c && row(s) === 0,
+    startRow: (c, s) => owner(s) === c && row(s) === 1,
+    name: s => `${names[owner(s)]} ${short(s)}`,
+    short,
+    file: s => letter(col(s)),
+    region: owner,
+    width: 16,
+    height: 16,
+    turn: 120,
+  })
+}
+
+const BOARD_OF: Record<Mode, BoardKind> = { ffa: 'cross', teams: 'cross', duel: 'square', tri: 'hex' }
+const builders: Record<BoardKind, () => Geometry> = { cross, square, hex }
+const built = new Map<BoardKind, Geometry>()
+
+/** The board a mode is played on. */
+export function geometry(mode: Mode): Geometry {
+  const kind = BOARD_OF[mode] ?? 'cross'
+  let g = built.get(kind)
+  if (!g) built.set(kind, (g = builders[kind]()))
+  return g
+}
+
+/** The players of a mode, in turn order. */
+export const colorsOf = (mode: Mode): Color[] => geometry(mode).colors
+export const colorName = (mode: Mode, c: Color): string => geometry(mode).names[c] ?? COLOR_NAMES[c]
+
+export function squareName(s: number, mode: Mode = 'ffa'): string {
+  return geometry(mode).name[s] ?? '?'
+}
+
+export function parseSquare(name: string, mode: Mode = 'ffa'): number {
+  const g = geometry(mode)
+  const want = name.trim().toLowerCase().replace(/\s+/g, ' ')
+  return g.cells.find(s => g.name[s].toLowerCase() === want) ?? -1
+}

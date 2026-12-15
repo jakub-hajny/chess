@@ -1,3 +1,4 @@
+import { isMode } from '../src/engine/index.ts'
 import { CODE_RE } from '../src/protocol.ts'
 import type { GameRoom } from './room.ts'
 
@@ -44,7 +45,7 @@ export default {
 
     if (url.pathname === '/rooms' && req.method === 'POST') {
       const body = (await req.json().catch(() => ({}))) as { mode?: unknown }
-      const mode = body.mode === 'teams' ? 'teams' : 'ffa'
+      const mode = isMode(body.mode) ? body.mode : 'ffa'
       for (let i = 0; i < 5; i++) {
         const code = newCode()
         if (await env.ROOMS.get(env.ROOMS.idFromName(code)).init(code, mode)) {

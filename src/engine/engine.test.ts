@@ -431,9 +431,9 @@ describe('spawning pieces with points', () => {
     expect(() => spawn(g, 'N', 'f2')).toThrow('You can’t place a piece there.') // a pawn stands there
     expect(() => spawn(g, 'N', 'e3')).toThrow('You can’t place a piece there.') // third row
     expect(() => spawnPiece(g, 1, { piece: 'N', to: at('e2') })).toThrow('It is not your turn.')
-    expect(spawnSquares(g, 0).map(squareName)).toEqual(['e2'])
+    expect(spawnSquares(g, 0).map(s => squareName(s))).toEqual(['e2'])
     // Blue's first two rows are the a- and b-files.
-    expect(spawnSquares(g, 1).map(squareName).sort()).toEqual(['b5', 'b6'])
+    expect(spawnSquares(g, 1).map(s => squareName(s)).sort()).toEqual(['b5', 'b6'])
   })
 
   it('is off in teams games and when not chosen', () => {
@@ -448,7 +448,7 @@ describe('spawning pieces with points', () => {
     const g = move(g0, 'd10', 'd4')
     expect(g.out[1]).toBeNull()
     expect(g.turn).toBe(1)
-    expect(spawnSquares(g, 1).map(squareName)).toEqual(['b4']) // the only square that blocks the rook
+    expect(spawnSquares(g, 1).map(s => squareName(s))).toEqual(['b4']) // the only square that blocks the rook
     const after = spawn(g, 'N', 'b4')
     expect(after.board[at('b4')]).toEqual({ c: 1, t: 'N' })
     expect(after.turn).toBe(2)
@@ -456,7 +456,7 @@ describe('spawning pieces with points', () => {
 })
 
 describe('premoves', () => {
-  const premoves = (g: GameState, from: string) => premoveTargets(g, at(from)).map(squareName).sort()
+  const premoves = (g: GameState, from: string) => premoveTargets(g, at(from)).map(s => squareName(s)).sort()
 
   it('look through other players’ pieces, which may move away', () => {
     const g = position('ffa', [...KINGS, [0, 'R', 'e5'], [1, 'N', 'e8'], [0, 'P', 'e11']], 1)

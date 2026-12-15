@@ -1,6 +1,13 @@
 # Crossboard
 
-Four-player chess you play online with friends. One player creates a game and sends the link, and three others join from any browser, with no accounts. You can play **free-for-all**, where points come from captures and checkmates, or **2v2 teams**. The full rules are on the home page and in `src/app/Rules.tsx`.
+Chess you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes:
+
+- **Free-for-all**: four players on a cross-shaped board, with points for captures and checkmates.
+- **2v2 teams** on the same board.
+- **1v1**: ordinary chess.
+- **3 players** on a six-sided board, free-for-all with points.
+
+The full rules are on the home page and in `src/app/Rules.tsx`. Every board is described by its squares' corners in `src/engine/geometry.ts`, and the moves are worked out from how the squares touch.
 
 ## How it works
 
@@ -33,7 +40,7 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs a Playwright test where four browsers play a game. It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode. It needs Google Chrome installed.
 
 ## Deploy
 

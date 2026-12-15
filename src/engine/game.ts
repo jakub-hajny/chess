@@ -1,7 +1,5 @@
-import {
-  type Color, type PieceType, COLORS, COLOR_NAMES, KING_FILE, ROOK_FILE_K, ROOK_FILE_Q,
-  fromLocal, squareName, startBoard,
-} from './board.ts'
+import { type Board, type Color, type PieceType, scored } from './board.ts'
+import { colorName, geometry } from './geometry.ts'
 import {
   type Mode, type Position, type Promo, PROMOS, attackersOf, inCheck, isAttacked, kingSquare, legalMoves,
   legalMovesFrom, opponents, partner, playOnBoard,
@@ -48,6 +46,8 @@ export interface MoveRecord {
   ms?: number
   /** Time left on the mover's clock after the move, increment included (ms). */
   left?: number
+  /** En passant: the square of the pawn taken. */
+  ep?: number
 }
 
 export interface Result {
@@ -74,6 +74,11 @@ export interface GameState extends Position {
   time: number[]
   /** When the current turn began (ms on the server's clock), or 0 if no one keeps time. */
   since: number
+  /**
+   * 1v1: the positions since the last capture or pawn move, for the
+   * repetition and 50-move rules; the last is the current one.
+   */
+  seen?: string[]
 }
 
 export class RuleError extends Error {}
@@ -82,27 +87,34 @@ export const VALUES: Record<PieceType, number> = { P: 1, N: 3, B: 3, R: 5, Q: 9,
 export const MATE_POINTS = 20
 export const CLAIM_LEAD = 20
 
-const four = <T>(v: T): T[] => [v, v, v, v]
-const name = (c: Color) => COLOR_NAMES[c]
+/** One value per player. */
+const each = <T>(g: { mode: Mode }, v: T): T[] => geometry(g.mode).colors.map(() => v)
+const colorsOf = (g: { mode: Mode }) => geometry(g.mode).colors
 
 export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: SpawnCosts | null = null): GameState {
-  return {
+  const m = { mode }
+  const g: GameState = {
     mode,
-    board: startBoard(),
-    active: four(true),
-    castling: COLORS.map(() => [true, true] as [boolean, boolean]),
+    board: geometry(mode).setup.slice(),
+    active: each(m, true),
+    castling: colorsOf(m).map(() => [true, true] as [boolean, boolean]),
     turn: 0,
-    scores: four(0),
-    out: four(null),
+    scores: each(m, 0),
+    out: each(m, null),
     history: [],
-    lastMoved: four(-1),
-    agreed: four(false),
+    lastMoved: each(m, -1),
+    agreed: each(m, false),
     result: null,
-    spawn: mode === 'ffa' ? spawn : null,
+    spawn: scored(mode) ? spawn : null,
     clock,
-    time: four(clock?.base ?? 0),
+    time: each(m, clock?.base ?? 0),
     since: at,
   }
+  if (mode === 'duel') {
+    g.ep = null
+    g.seen = [positionKey(g)]
+  }
+  return g
 }
 
 export const teamOf = (c: Color): Color[] => [c, partner(c)].sort() as Color[]
@@ -110,7 +122,7 @@ export const teamOf = (c: Color): Color[] => [c, partner(c)].sort() as Color[]
 /** Highest score wins; on a tie, whoever stayed in the game longest. */
 function finishByScore(g: GameState, reason: string) {
   const best = Math.max(...g.scores)
-  const top = COLORS.filter(c => g.scores[c] === best)
+  const top = colorsOf(g).filter(c => g.scores[c] === best)
   const stayed = (c: Color) => (g.active[c] ? Infinity : g.out[c]!.ply)
   const longest = Math.max(...top.map(stayed))
   g.result = { winners: top.filter(c => stayed(c) === longest), reason }
@@ -121,8 +133,9 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   g.active[color] = false
   g.out[color] = by === undefined ? { reason, ply: g.history.length } : { reason, by, ply: g.history.length }
   g.agreed[color] = false
-  g.board = g.board.map(p => (p && p.c === color && !p.d ? { ...p, d: true } : p))
-  if (g.mode === 'ffa' && by !== undefined && (reason === 'checkmate' || reason === 'kingCaptured')) {
+  // In 1v1 the game is over, so the loser's pieces keep their color.
+  if (g.mode !== 'duel') g.board = g.board.map(p => (p && p.c === color && !p.d ? { ...p, d: true } : p))
+  if (scored(g.mode) && by !== undefined && (reason === 'checkmate' || reason === 'kingCaptured')) {
     g.scores[by] += MATE_POINTS
   }
 
@@ -134,8 +147,17 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
     removed: 'was removed for being away',
     timeout: 'ran out of time',
   }
+  const name = (c: Color) => colorName(g.mode, c)
   const text = `${name(color)} ${what[reason]}${by === undefined ? '' : ` by ${name(by)}`}`
 
+  if (g.mode === 'duel') {
+    const other = (1 - color) as Color
+    if (reason === 'stalemate') g.result = { winners: [], reason: `Draw: ${text}.` }
+    else if (reason === 'timeout' && loneKing(g.board, other)) {
+      g.result = { winners: [], reason: `Draw: ${text}, but ${name(other)} has only a king left.` }
+    } else g.result = { winners: [other], reason: `${text}.` }
+    return
+  }
   if (g.mode === 'teams') {
     if (reason === 'stalemate') g.result = { winners: [], reason: `Draw: ${text}.` }
     else {
@@ -143,14 +165,14 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
     }
     return
   }
-  const left = COLORS.filter(c => g.active[c])
+  const left = colorsOf(g).filter(c => g.active[c])
   if (left.length <= 1) finishByScore(g, `${text}. Highest score wins.`)
 }
 
 /** The checking player who moved most recently gets the credit for a mate. */
 function mateCredit(g: GameState, color: Color): Color | undefined {
   const k = kingSquare(g.board, color)
-  const attackers = attackersOf(g.board, k, opponents(g, color))
+  const attackers = attackersOf(g.mode, g.board, k, opponents(g, color))
   attackers.sort((a, b) => g.lastMoved[b] - g.lastMoved[a])
   return attackers[0]
 }
@@ -160,10 +182,11 @@ function mateCredit(g: GameState, color: Color): Color | undefined {
  * moves is checkmated (if in check) or stalemated, and the turn moves on.
  */
 function advanceTurn(g: GameState) {
-  for (let i = 0; i < 4 && !g.result; i++) {
+  const n = colorsOf(g).length
+  for (let i = 0; i < n && !g.result; i++) {
     let next = g.turn
     do {
-      next = ((next + 1) % 4) as Color
+      next = ((next + 1) % n) as Color
     } while (!g.active[next] && next !== g.turn)
     if (!g.active[next]) return
     g.turn = next
@@ -175,22 +198,64 @@ function advanceTurn(g: GameState) {
 
 /** Castling is lost for good once the king or that rook leaves its square. */
 function refreshCastling(g: GameState) {
-  for (const c of COLORS) {
-    const at = (f: number, t: PieceType) => {
-      const p = g.board[fromLocal(c, 0, f)]
+  const G = geometry(g.mode)
+  for (const c of G.colors) {
+    const at = (s: number, t: PieceType) => {
+      const p = g.board[s]
       return !!p && !p.d && p.c === c && p.t === t
     }
-    const king = at(KING_FILE, 'K')
-    g.castling[c] = [g.castling[c][0] && king && at(ROOK_FILE_K, 'R'), g.castling[c][1] && king && at(ROOK_FILE_Q, 'R')]
+    const { king, sides } = G.castle[c]
+    const k = at(king, 'K')
+    g.castling[c] = [g.castling[c][0] && k && at(sides[0].rook, 'R'), g.castling[c][1] && k && at(sides[1].rook, 'R')]
   }
 }
 
-function notation(r: Omit<MoveRecord, 'text'>): string {
+function notation(mode: Mode, r: Omit<MoveRecord, 'text'>): string {
+  const name = geometry(mode).name
   const check = r.checks.length ? '+' : ''
-  if (r.spawn) return `${r.piece}@${squareName(r.to)}${check}`
+  if (r.spawn) return `${r.piece}@${name[r.to]}${check}`
   if (r.castle) return (r.castle === 'K' ? 'O-O' : 'O-O-O') + check
   const piece = r.piece === 'P' ? '' : r.piece
-  return `${piece}${squareName(r.from)}${r.captured ? 'x' : '-'}${squareName(r.to)}${r.promo ? '=' + r.promo : ''}${check}`
+  return `${piece}${name[r.from]}${r.captured ? 'x' : '-'}${name[r.to]}${r.promo ? '=' + r.promo : ''}${r.ep !== undefined ? ' e.p.' : ''}${check}`
+}
+
+/** True if a player has nothing but their king. */
+function loneKing(board: Board, c: Color): boolean {
+  return board.every(p => !p || p.c !== c || p.t === 'K')
+}
+
+/** Neither side can ever checkmate: kings alone, plus one knight or bishop, or bishops all on one shade. */
+function tooLittle(g: GameState): boolean {
+  const shade = geometry(g.mode).shade
+  const rest = g.board.flatMap((p, s) => (p && p.t !== 'K' ? [{ t: p.t, s }] : []))
+  if (rest.some(p => p.t !== 'B' && p.t !== 'N')) return false
+  if (rest.length <= 1) return true
+  return rest.every(p => p.t === 'B' && shade[p.s] === shade[rest[0].s])
+}
+
+/** 1v1: what makes a position the same as another for the repetition rule. */
+function positionKey(g: GameState): string {
+  const G = geometry(g.mode)
+  let key = G.cells.map(s => {
+    const p = g.board[s]
+    return p ? (p.c === 0 ? p.t : p.t.toLowerCase()) : '.'
+  }).join('')
+  key += `${g.turn}${g.castling.flat().map(Number).join('')}`
+  // An en passant chance only counts if a pawn could take it.
+  if (g.ep && G.pawn[g.turn].from[g.ep.to].some(s => g.board[s]?.c === g.turn && g.board[s]?.t === 'P')) key += g.ep.to
+  return key
+}
+
+/** 1v1 draws: threefold repetition, fifty moves each without a capture or pawn move, too little material. */
+function checkDraws(g: GameState) {
+  const seen = (g.seen ??= [])
+  const key = positionKey(g)
+  seen.push(key)
+  let reason = ''
+  if (seen.filter(k => k === key).length >= 3) reason = 'Draw by threefold repetition.'
+  else if (seen.length > 100) reason = 'Draw by the 50-move rule: 50 moves each without a capture or a pawn move.'
+  else if (tooLittle(g)) reason = 'Draw: neither side has enough pieces left to checkmate.'
+  if (reason) g.result = { winners: [], reason }
 }
 
 function guard(g: GameState, color: Color) {
@@ -210,13 +275,18 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
 
   const g = structuredClone(g0)
   const timing = stopClock(g, color, at)
-  const captured = g.board[m.to]
-  g.board = playOnBoard(g.board, m)
+  const captured = g.board[m.ep ?? m.to]
+  g.board = playOnBoard(g.mode, g.board, m)
   refreshCastling(g)
-  g.agreed = four(false)
+  g.agreed = each(g, false)
+  if (g.mode === 'duel') {
+    const pawn = geometry(g.mode).pawn[color]
+    g.ep = piece.t === 'P' && pawn.double[m.from] === m.to ? { to: pawn.push[m.from], pawn: m.to } : null
+    if (piece.t === 'P' || captured) g.seen = []
+  }
 
   let points = 0
-  if (captured && !captured.d && captured.t !== 'K' && g.mode === 'ffa') {
+  if (captured && !captured.d && captured.t !== 'K' && scored(g.mode)) {
     points = captured.p ? 1 : VALUES[captured.t]
     g.scores[color] += points
   }
@@ -225,6 +295,7 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
     ...(m.promo ? { promo: m.promo } : {}),
     ...(m.castle ? { castle: m.castle } : {}),
     ...(captured ? { captured: captured.t } : {}),
+    ...(m.ep !== undefined ? { ep: m.ep } : {}),
     ...timing,
   }
   g.history.push(record as MoveRecord)
@@ -240,10 +311,11 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
 function finishTurn(g: GameState, record: Omit<MoveRecord, 'text'>) {
   record.checks = opponents(g, record.color).filter(o => {
     const k = kingSquare(g.board, o)
-    return k >= 0 && isAttacked(g.board, k, [record.color])
+    return k >= 0 && isAttacked(g.mode, g.board, k, [record.color])
   })
-  ;(record as MoveRecord).text = notation(record)
+  ;(record as MoveRecord).text = notation(g.mode, record)
   if (!g.result) advanceTurn(g)
+  if (!g.result && g.mode === 'duel') checkDraws(g)
 }
 
 function checkTime(g: GameState, color: Color, at: number | undefined) {
@@ -265,17 +337,12 @@ function stopClock(g: GameState, color: Color, at: number | undefined): Pick<Mov
  * rows that leave their own king out of check.
  */
 export function spawnSquares(g: GameState, color: Color): number[] {
-  const out: number[] = []
-  for (let lr = 0; lr < 2; lr++) {
-    for (let lf = 3; lf <= 10; lf++) {
-      const s = fromLocal(color, lr, lf)
-      if (g.board[s]) continue
-      const board = g.board.slice()
-      board[s] = { c: color, t: 'N' }
-      if (!inCheck({ ...g, board }, color)) out.push(s)
-    }
-  }
-  return out
+  return (geometry(g.mode).spawnZone[color] ?? []).filter(s => {
+    if (g.board[s]) return false
+    const board = g.board.slice()
+    board[s] = { c: color, t: 'N' }
+    return !inCheck({ ...g, board }, color)
+  })
 }
 
 /** The pieces a player can afford to spawn right now (any time, not just on their turn). */
@@ -302,7 +369,7 @@ export function spawnPiece(g0: GameState, color: Color, input: { piece: Promo; t
   const g = structuredClone(g0)
   const timing = stopClock(g, color, at)
   g.board[input.to] = { c: color, t: input.piece }
-  g.agreed = four(false)
+  g.agreed = each(g, false)
   g.scores[color] -= cost
   const record: Omit<MoveRecord, 'text'> = {
     color, from: input.to, to: input.to, piece: input.piece, points: 0, checks: [], spawn: true, cost, ...timing,
@@ -357,9 +424,9 @@ export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number):
   guard(g0, color)
   const g = structuredClone(g0)
   g.agreed[color] = on
-  if (COLORS.every(c => !g.active[c] || g.agreed[c])) {
+  if (colorsOf(g).every(c => !g.active[c] || g.agreed[c])) {
     charge(g, g.turn, at)
-    if (g.mode === 'teams') g.result = { winners: [], reason: 'Draw by agreement.' }
+    if (!scored(g.mode)) g.result = { winners: [], reason: 'Draw by agreement.' }
     else finishByScore(g, 'Ended by agreement. Highest score wins.')
   }
   return g
@@ -367,8 +434,8 @@ export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number):
 
 /** Free-for-all with two players left: the one leading by 20+ points may end the game. */
 export function canClaimEnd(g: GameState, color: Color): boolean {
-  if (g.result || g.mode !== 'ffa' || !g.active[color]) return false
-  const left = COLORS.filter(c => g.active[c])
+  if (g.result || !scored(g.mode) || !g.active[color]) return false
+  const left = colorsOf(g).filter(c => g.active[c])
   if (left.length !== 2) return false
   const other = left.find(c => c !== color)!
   return g.scores[color] - g.scores[other] >= CLAIM_LEAD
@@ -378,11 +445,11 @@ export function claimEnd(g0: GameState, color: Color, at?: number): GameState {
   if (!canClaimEnd(g0, color)) throw new RuleError('You need a 20-point lead with two players left.')
   const g = structuredClone(g0)
   charge(g, g.turn, at)
-  finishByScore(g, `${name(color)} ended the game with a ${CLAIM_LEAD}+ point lead. Highest score wins.`)
+  finishByScore(g, `${colorName(g.mode, color)} ended the game with a ${CLAIM_LEAD}+ point lead. Highest score wins.`)
   return g
 }
 
 /** Players whose king is under attack right now. */
 export function playersInCheck(g: GameState): Color[] {
-  return COLORS.filter(c => g.active[c] && inCheck(g, c))
+  return colorsOf(g).filter(c => g.active[c] && inCheck(g, c))
 }
