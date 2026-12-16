@@ -9,6 +9,9 @@ export const BOARD_LABEL: Record<Mode, string> = {
   hyper: '4D chess board: sixteen small boards in a 4 by 4 grid',
 }
 
+/** The 4D board drawn in 3D. */
+export const BOARD3D_LABEL = '4D chess board in 3D: four towers, A to D, each a stack of four small boards from 1 at the bottom to 4 at the top'
+
 export const CHECKERS_LABEL: Record<Mode, string> = {
   ffa: 'Four-player checkers board', teams: 'Four-player checkers board', duel: 'Checkers board', tri: 'Six-sided checkers board for three players',
   // Never shown: 4D has no checkers.

@@ -5,12 +5,26 @@ import type { RoomView } from '../src/protocol.ts'
 
 const sq = (name: string) => parseSquare(name, 'hyper')
 
-/** Click a square of the 4D board by name, in the middle of the square. */
+/**
+ * Click a square of the 4D board by name. In 3D a piece standing in front can hide part of a square,
+ * so the click goes to the point nearest its middle where the square, or what stands on it, is on top.
+ */
 async function tap(page: Page, name: string) {
   const s = sq(name)
   if (s < 0) throw new Error(`no square ${name}`)
-  const box = (await page.locator(`svg.board polygon[data-s="${s}"]`).boundingBox())!
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  const at = await page.evaluate(s => {
+    const r = document.querySelector(`svg.board polygon[data-s="${s}"]`)!.getBoundingClientRect()
+    const tries: [number, number][] = []
+    for (let i = 1; i < 10; i++) for (let j = 1; j < 10; j++) tries.push([r.left + (r.width * j) / 10, r.top + (r.height * i) / 10])
+    const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2]
+    tries.sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy))
+    return tries.find(([x, y]) => {
+      const hit = document.elementFromPoint(x, y)?.closest('[data-s], [data-hit]')
+      return hit && (hit.getAttribute('data-s') ?? hit.getAttribute('data-hit')) === String(s)
+    }) ?? null
+  }, s)
+  if (!at) throw new Error(`can’t reach ${name}`)
+  await page.mouse.click(at[0], at[1])
 }
 
 /** Another player, straight on the game server's socket. */
@@ -40,7 +54,7 @@ async function host(page: Page) {
   return page.url().split('/').pop()!
 }
 
-test('4D chess: moves between boards, unrated, analysed by Crossboard’s own engine', async ({ browser }) => {
+test('4D chess in 3D: moves between boards, unrated, analysed by Crossboard’s own engine', async ({ browser }) => {
   const page = await (await browser.newContext()).newPage()
   const code = await host(page)
 
@@ -53,7 +67,22 @@ test('4D chess: moves between boards, unrated, analysed by Crossboard’s own en
   await expect.poll(() => black.errors).toEqual(['4D games are unrated.'])
   await page.getByRole('button', { name: 'Start game' }).click()
   await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
-  await expect(page.getByRole('img', { name: '4D chess board: sixteen small boards in a 4 by 4 grid' })).toBeVisible()
+  const board3d = page.getByRole('img', { name: /^4D chess board in 3D: four towers/ })
+  await expect(board3d).toBeVisible()
+
+  // Dragging the empty middle of the board turns the towers; a link turns them back.
+  const view = () => page.locator('svg.board3d').getAttribute('viewBox')
+  const before = await view()
+  const box = (await board3d.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + 4)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + 30, { steps: 5 })
+  await page.mouse.up()
+  expect(await view()).not.toBe(before)
+  await expect(page.locator('.mv')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Turn back to the start' }).click()
+  expect(await view()).toBe(before)
+  await expect(page.getByText('Drag the board to turn it.')).toBeVisible()
 
   // A pawn goes forward two ways, and its square is outlined on the 15 other boards.
   await tap(page, 'B2c2')
@@ -71,6 +100,17 @@ test('4D chess: moves between boards, unrated, analysed by Crossboard’s own en
   black.send({ t: 'move', from: sq('B4c4'), to: sq('A3a2') })
   await expect.poll(() => black.errors.at(-1)).toBe('It is not your turn.')
 
+  // The flat view is kept for next time, and moves work there too.
+  await page.getByRole('radiogroup', { name: 'Board view' }).getByRole('radio', { name: 'Flat' }).click()
+  await expect(page.getByRole('img', { name: '4D chess board: sixteen small boards in a 4 by 4 grid' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('radio', { name: 'Flat' })).toBeChecked()
+  await tap(page, 'C2b2')
+  await tap(page, 'C2b3')
+  await expect(page.locator('.mv').nth(2)).toHaveText(/^C2b3/)
+  await page.getByRole('radio', { name: '3D' }).click()
+  await expect(board3d).toBeVisible()
+
   await page.getByRole('button', { name: 'Resign…' }).click()
   await page.getByRole('button', { name: 'Yes, resign' }).click()
   await expect(page.getByRole('heading', { name: 'Ben wins' })).toBeVisible()
@@ -79,6 +119,7 @@ test('4D chess: moves between boards, unrated, analysed by Crossboard’s own en
   await page.waitForURL(/\/analysis$/)
   await expect(page.getByText(/^Engine: Crossboard’s own/)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'White’s lead, in pawns' })).toBeVisible()
+  await expect(board3d).toBeVisible()
   black.ws.close()
 })
 

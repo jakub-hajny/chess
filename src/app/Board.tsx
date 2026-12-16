@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, geometry, twoPlayer } from '../engine/index.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
+import { arrowShape, shrink } from './draw.ts'
 import { PieceGlyph } from './pieces.tsx'
 
 interface Props {
@@ -93,25 +94,6 @@ function inside(p: Pt[], x: number, y: number): boolean {
     else if (Math.sign(cross) !== sign) return false
   }
   return true
-}
-
-/** An arrow from one point to another, as the outline of one shape: shaft and head. */
-function arrowShape([x1, y1]: Pt, [x2, y2]: Pt, size: number): string {
-  const len = Math.hypot(x2 - x1, y2 - y1)
-  const [dx, dy] = [(x2 - x1) / len, (y2 - y1) / len]
-  const [nx, ny] = [-dy, dx]
-  const shaft = 0.2 * size
-  const head = Math.min(0.55 * size, len * 0.6)
-  const wide = 0.58 * size
-  const [bx, by] = [x2 - dx * head, y2 - dy * head]
-  const at = (x: number, y: number, w: number) => `${x + nx * w},${y + ny * w}`
-  return [at(x1, y1, shaft / 2), at(bx, by, shaft / 2), at(bx, by, wide / 2), `${x2},${y2}`, at(bx, by, -wide / 2),
-    at(bx, by, -shaft / 2), at(x1, y1, -shaft / 2)].join(' ')
-}
-
-/** An outline pulled in toward its middle, for rings drawn just inside a square. */
-function shrink(p: Pt[], c: Pt, by: number): string {
-  return p.map(([x, y]) => `${c[0] + (x - c[0]) * by},${c[1] + (y - c[1]) * by}`).join(' ')
 }
 
 export function Board({

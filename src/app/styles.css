@@ -25,6 +25,9 @@
   --black-line: #d9cfe3;
   --black-accent: #9a8fa8;
   --last-move: #e0b93c;
+  /* 4D in 3D: the small boards' edges and the posts between them. */
+  --board-edge: #8b7354;
+  --post: rgba(189, 178, 200, 0.34);
 }
 * { box-sizing: border-box; min-width: 0; }
 html { -webkit-text-size-adjust: 100%; }
@@ -141,10 +144,23 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .board-col { --side: min(100%, calc(100dvh - 72px)); display: grid; gap: 8px; justify-items: center; align-content: start; }
 .board-col.with-nav { --side: min(100%, calc(100dvh - 72px - 56px)); }
 /* 1v1: a name strip above and below the board. */
-.board-col.square, .board-col.hyper { --side: min(100%, calc(100dvh - 72px - 116px)); }
-.board-col.square.with-nav, .board-col.hyper.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px)); }
+.board-col.square { --side: min(100%, calc(100dvh - 72px - 116px)); }
+.board-col.square.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px)); }
+/* 4D: name strips, and the 3D or flat switch under the board. In 3D the board is wider than tall. */
+.board-col.hyper { --side: min(100%, calc(100dvh - 72px - 116px - 40px)); }
+.board-col.hyper.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px - 40px)); }
+.board-col.hyper.d3 { --side: min(100%, calc((100dvh - 72px - 116px - 40px) * var(--ar))); }
+.board-col.hyper.d3.with-nav { --side: min(100%, calc((100dvh - 72px - 56px - 116px - 40px) * var(--ar))); }
 .board-name { font-weight: 600; letter-spacing: 0.02em; }
 .board-wrap { position: relative; width: var(--side); aspect-ratio: 1; container-type: inline-size; }
+.board-wrap.d3, .hero-board.d3 { aspect-ratio: var(--ar); }
+.board3d { touch-action: none; cursor: grab; }
+.board3d:active { cursor: grabbing; }
+.view-bar { width: var(--side); display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.view-hint { font-size: 14px; }
+.view-pick { display: flex; flex: none; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.view-pick button { background: none; border: 0; color: var(--muted); padding: 0 14px; min-height: 32px; font-size: 14px; font-weight: 600; }
+.view-pick button[aria-checked='true'] { background: var(--line); color: var(--ink); }
 .board-wrap.past .board { filter: saturate(0.75) brightness(0.92); }
 .panel { display: flex; flex-direction: column; gap: 12px; }
 @media (min-width: 900px) {
@@ -409,7 +425,7 @@ dialog.sign-in p { margin: 0; font-size: 14px; }
 @media (max-width: 600px) {
   .table { padding-inline: 4px; gap: 14px; }
   .panel { padding-inline: 8px; }
-  .board-col > .plate.strip, .board-col > .hnav, .board-col > .tryout { width: calc(var(--side) - 16px); }
+  .board-col > .plate.strip, .board-col > .hnav, .board-col > .tryout, .board-col > .view-bar { width: calc(var(--side) - 16px); }
   .bar { padding-inline: 12px; gap: 10px; }
 }
 /* Small boards: the corner cards drop the color's name (and "You"), which their border already shows, to leave room for the player's name and rating. */

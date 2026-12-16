@@ -4,6 +4,8 @@ import { CODE_RE } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { useAccount } from './account.ts'
 import { Board } from './Board.tsx'
+import { Board3D } from './Board3D.tsx'
+import { ASPECT } from './view3d.ts'
 import { navigate } from './nav.ts'
 import { createRoom, setName, useRoom } from './net.ts'
 import { Rules } from './Rules.tsx'
@@ -62,7 +64,7 @@ const HERO_LABEL: Record<Mode, string> = {
   teams: 'The starting position: four armies around a cross-shaped board',
   duel: 'The starting position of an ordinary chess game',
   tri: 'The starting position: three armies on a six-sided board',
-  hyper: 'The starting position of 4D chess: sixteen small boards in a 4 by 4 grid',
+  hyper: 'The starting position of 4D chess: four towers of four small boards, in 3D. Drag it to turn it.',
 }
 
 export function Home() {
@@ -97,10 +99,12 @@ export function Home() {
     <main className="home">
       <div className="home-top"><AccountButton /></div>
       <section className="hero">
-        <div className="hero-board">
+        <div className={`hero-board${mode === 'hyper' ? ' d3' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
           {variant === 'checkers'
             ? <Board mode={mode} board={checkersSetup(mode)} viewer={0} label={`The starting position for checkers: ${HERO_BOARD[mode]}`} checkers />
-            : <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />}
+            : mode === 'hyper'
+              ? <Board3D mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />
+              : <Board mode={mode} board={geometry(mode).setup} viewer={0} label={HERO_LABEL[mode]} />}
         </div>
         <div className="hero-text">
           <h1>Crossboard</h1>

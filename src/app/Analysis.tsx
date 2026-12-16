@@ -10,13 +10,15 @@ import {
 } from '../engine/index.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
-import { Board } from './Board.tsx'
+import { BoardOf, ViewBar } from './Board3D.tsx'
+import { useBoardView } from './boardView.ts'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { EvalGraph } from './EvalGraph.tsx'
 import { HistoryNav, MoveLabel, MoveTable } from './History.tsx'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
 import { BOARD_LABEL, MODE_LINE, listNames, placeOf } from './layout.ts'
+import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 /** A position reached by trying moves, shown the way the board shows a moment of the game. */
 function snapOf(g: GameState): Snapshot {
@@ -142,6 +144,10 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   const shown = tip ?? states[view]
   const snap = tip ? snapOf(tip) : snaps[view]
   const [viewer, setViewer] = useState<Color>(stored.seat ?? 0)
+  // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
+  const [look3, setLook3] = useBoardView()
+  const [cam, setCam] = useState(DEFAULT_CAM)
+  const d3 = mode === 'hyper' && look3 === '3d'
 
   // The engine's look at a tried position, asked for ahead of the rest of the game.
   const [tipLook, setTipLook] = useState<{ g: GameState; look: Look } | null>(null)
@@ -250,8 +256,11 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   const whiteChance = mode === 'duel' && look ? (shown.turn === 0 ? winChance(look) : 100 - winChance(look)) : null
 
   const boardEl = (
-    <div className={`board-wrap ${G.kind}`}>
-      <Board
+    <div className={`board-wrap ${G.kind}${d3 ? ' d3' : ''}`}>
+      <BoardOf
+        d3={d3}
+        cam={cam}
+        onCam={setCam}
         mode={mode}
         label={BOARD_LABEL[mode]}
         board={snap.board}
@@ -304,7 +313,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
       </header>
 
       <div className="table">
-        <div className={`board-col ${G.kind} with-nav`}>
+        <div className={`board-col ${G.kind}${d3 ? ' d3' : ''} with-nav`} style={{ '--ar': ASPECT } as React.CSSProperties}>
           {plates.filter(p => p.top).map(p => p.el)}
           {mode !== 'duel' ? boardEl : (
             <div className="eval-row">
@@ -316,6 +325,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
             </div>
           )}
           {plates.filter(p => p.below).map(p => p.el)}
+          {mode === 'hyper' && <ViewBar view={look3} onView={setLook3} cam={cam} onCam={setCam} />}
           {line ? (
             <div className="tryout">
               <span className="tryout-label">

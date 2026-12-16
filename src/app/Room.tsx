@@ -7,7 +7,8 @@ import {
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { AccountButton, AccountMark } from './Account.tsx'
 import { useAccount } from './account.ts'
-import { Board } from './Board.tsx'
+import { BoardOf, ViewBar } from './Board3D.tsx'
+import { useBoardView } from './boardView.ts'
 import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
@@ -21,6 +22,7 @@ import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
 import { clockLong } from './time.ts'
+import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 function useNow(ticking: boolean) {
   const [now, setNow] = useState(() => Date.now())
@@ -83,6 +85,9 @@ export function Room({ code }: { code: string }) {
   const total = game?.history.length ?? 0
   const [view, setView] = useState<number | null>(null)
   if (!game && view !== null) setView(null)
+  // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
+  const [look, setLook] = useBoardView()
+  const [cam, setCam] = useState(DEFAULT_CAM)
   const at = view === null || view >= total ? total : view
   const past = at < total
   const go = (ply: number) => setView(ply >= total ? null : Math.max(0, ply))
@@ -126,6 +131,7 @@ export function Room({ code }: { code: string }) {
   const variant = variantOf(room)
   const checkers = variant === 'checkers'
   const G = geometry(mode)
+  const d3 = mode === 'hyper' && look === '3d'
   const shown = snaps?.[at] ?? null
   const board = shown?.board ?? (checkers ? checkersSetup(mode) : G.setup)
   const viewer: Color = seat ?? 0
@@ -248,10 +254,13 @@ export function Room({ code }: { code: string }) {
       </header>
 
       <div className="table">
-        <div className={`board-col ${G.kind}${game ? ' with-nav' : ''}`}>
+        <div className={`board-col ${G.kind}${d3 ? ' d3' : ''}${game ? ' with-nav' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
         {plates.filter(p => p.top).map(p => p.el)}
-        <div className={`board-wrap ${G.kind}${past ? ' past' : ''}`}>
-          <Board
+        <div className={`board-wrap ${G.kind}${d3 ? ' d3' : ''}${past ? ' past' : ''}`}>
+          <BoardOf
+            d3={d3}
+            cam={cam}
+            onCam={setCam}
             mode={mode}
             label={checkers ? CHECKERS_LABEL[mode] : BOARD_LABEL[mode]}
             board={drawn}
@@ -288,6 +297,7 @@ export function Room({ code }: { code: string }) {
           )}
         </div>
         {plates.filter(p => p.below).map(p => p.el)}
+        {mode === 'hyper' && <ViewBar view={look} onView={setLook} cam={cam} onCam={setCam} />}
         {game && <HistoryNav at={at} total={total} onGo={go} />}
         </div>
 
@@ -640,3 +650,4 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
     </>
   )
 }
+
