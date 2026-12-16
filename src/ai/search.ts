@@ -14,6 +14,7 @@
 import {
   type Board, type Color, type EnPassant, type GameState, type Geometry, type Mode, type Move, type Piece, type Promo,
   MATE_POINTS, VALUES, affordable, applyMove, geometry, inCheck, legalMoves, partner, pseudoMoves, scored, spawnPiece, spawnSquares,
+  twoPlayer,
 } from '../engine/index.ts'
 
 export type Level = 'easy' | 'medium' | 'hard'
@@ -98,13 +99,14 @@ function tables(mode: Mode): Tables {
   for (const c of G.colors) {
     const pawn = G.pawn[c]
     const left = new Array<number>(G.slots).fill(-2)
+    // The shortest way, where a pawn can go forward two ways (4D).
     const walk = (s: number, depth: number): number => {
       if (left[s] !== -2) return left[s]
       if (pawn.promotes[s]) return (left[s] = 0)
-      const next = pawn.push[s]
-      if (next < 0 || depth > 40) return (left[s] = -1)
-      const d = walk(next, depth + 1)
-      return (left[s] = d < 0 ? -1 : d + 1)
+      const next = [pawn.push[s], pawn.push2[s]].filter(t => t >= 0)
+      if (!next.length || depth > 40) return (left[s] = -1)
+      const ds = next.map(t => walk(t, depth + 1)).filter(d => d >= 0)
+      return (left[s] = ds.length ? Math.min(...ds) + 1 : -1)
     }
     for (const s of G.cells) walk(s, 0)
     pawnLeft[c] = left
@@ -267,6 +269,7 @@ function value(s: State, T: Tables, me: Color): number {
   const u = standings(s, T)
   switch (s.mode) {
     case 'duel':
+    case 'hyper':
       return u[me] - u[1 - me]
     case 'teams':
       return u[me] + u[partner(me)] - u[(me + 1) % 4] - u[(me + 3) % 4]
@@ -309,7 +312,7 @@ class Search {
     }
     this.T = tables(g.mode)
     this.root = root
-    this.alternating = g.mode === 'duel' || g.mode === 'teams'
+    this.alternating = twoPlayer(g.mode) || g.mode === 'teams'
     this.shared = shared
   }
 
@@ -347,7 +350,7 @@ class Search {
   terminal(ply: number): number | null {
     const { s, root } = this
     if (!s.active[root]) return decided(false, ply)
-    if (s.mode === 'duel') return s.active[1 - root] ? null : decided(true, ply)
+    if (twoPlayer(s.mode)) return s.active[1 - root] ? null : decided(true, ply)
     if (s.mode === 'teams') {
       if (s.active.every(Boolean)) return null
       return decided(s.active[partner(root)], ply)
@@ -652,7 +655,7 @@ export function quickScore(g: GameState, color: Color, ms = 150): number {
   const t = think(g, { ms, depth: 3 })
   // `think` scores for the player on turn; for someone else, compare sides.
   if (color === g.turn || (g.mode === 'teams' && color === partner(g.turn))) return t.score
-  if (g.mode === 'duel' || g.mode === 'teams') return -t.score
+  if (twoPlayer(g.mode) || g.mode === 'teams') return -t.score
   const s = new Search(g, { nodes: 0, deadline: Infinity })
   return value(s.s, s.T, color)
 }

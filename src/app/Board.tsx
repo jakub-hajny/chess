@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, geometry } from '../engine/index.ts'
+import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, geometry, twoPlayer } from '../engine/index.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
 import { PieceGlyph } from './pieces.tsx'
 
@@ -40,6 +40,8 @@ interface View {
   center: Pt[]
   /** Size of a piece drawn in each square. */
   size: number[]
+  /** 4D: each small board's name, just above its top-left corner as this player sees it. */
+  labels: { text: string; x: number; y: number }[]
 }
 
 const views = new Map<string, View>()
@@ -57,6 +59,10 @@ function viewOf(mode: Mode, viewer: Color): View {
     round(cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a)),
   ]
   const poly = G.poly.map(p => p.map(turn))
+  const labels = G.groups.map(({ name, cells }) => {
+    const pts = cells.flatMap(s => poly[s])
+    return { text: name, x: Math.min(...pts.map(p => p[0])) + 0.04, y: Math.min(...pts.map(p => p[1])) - 0.14 }
+  })
   const view: View = {
     G,
     poly,
@@ -64,6 +70,7 @@ function viewOf(mode: Mode, viewer: Color): View {
     center: G.center.map(turn),
     // A square cell is filled by its piece; the bent cells of the six-sided board leave room to spare.
     size: G.pieceSize.map(s => (G.kind === 'hex' ? Math.min(1.25, s * 1.18) : s)),
+    labels,
   }
   views.set(key, view)
   return view
@@ -232,6 +239,9 @@ export function Board({
         // The thin edge in the square's own color closes hairline gaps between neighbors.
         return <polygon key={s} data-s={s} points={v.points[s]} fill={fill} stroke={fill} strokeWidth="0.02" />
       })}
+      {v.labels.map(l => (
+        <text key={'n' + l.text} className="board-name" x={l.x} y={l.y} fontSize="0.42" fill="var(--muted)" pointerEvents="none">{l.text}</text>
+      ))}
       {promoFor !== null && zone.length > 0 && (
         <g className="promo-row" pointerEvents="none">
           <title>Your pawns promote here</title>
@@ -245,7 +255,7 @@ export function Board({
         </g>
       )}
       {last && [...new Set([last.from, last.to])].map(s => (
-        <polygon key={'l' + s} points={v.points[s]} fill={mode === 'duel' ? 'var(--last-move)' : accentOf(mode, last.color)} opacity={mode === 'duel' ? 0.5 : 0.3} />
+        <polygon key={'l' + s} points={v.points[s]} fill={twoPlayer(mode) ? 'var(--last-move)' : accentOf(mode, last.color)} opacity={twoPlayer(mode) ? 0.5 : 0.3} />
       ))}
       {premove && [premove.from, premove.to].map(s => (
         <g key={'p' + s} className="premove" pointerEvents="none">
@@ -257,6 +267,11 @@ export function Board({
       {selected != null && selected >= 0 && (
         <polygon points={shrink(v.poly[selected], v.center[selected], 0.88)} fill="none" stroke="var(--select)" strokeWidth="0.08" strokeLinejoin="round" />
       )}
+      {/* 4D: the same square on every other small board, to follow moves between boards. */}
+      {selected != null && selected >= 0 && G.twins[selected].map(t => (
+        <polygon key={'w' + t} className="twin" points={shrink(v.poly[t], v.center[t], 0.86)} fill="none" stroke="var(--select)" strokeWidth="0.05"
+          strokeDasharray="0.14 0.1" opacity="0.55" pointerEvents="none" />
+      ))}
       {board.map((p, s) => {
         if (!p || drag?.s === s) return null
         const [x, y] = v.center[s]

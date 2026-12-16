@@ -96,6 +96,17 @@ function ChessRules() {
         </ul>
       </section>
       <section>
+        <h3>4D chess</h3>
+        <ul>
+          <li>White against Black on a board with four directions instead of two: sixteen small 4×4 boards in a 4 by 4 grid. A square is named by its board (A1 to D4, column then row) and its place on that board (a1 to d4): B1c1 is square c1 on board B1.</li>
+          <li>Besides moving along a file or a rank of its board, a piece can move to the same square on the board beside it, or on the board above or below. Pick a piece and that square is outlined on every other board.</li>
+          <li>A rook moves straight in any one of the four directions. A bishop moves diagonally across two, three or all four of them at once: one rank up and one board to the right is a diagonal step. A queen moves either way, and a king one step in any direction. A knight moves two steps in one direction and one in another.</li>
+          <li>Pawns move one step forward, up a rank or up a row of boards. They capture one step forward either way plus one step sideways, a file across or one board across. There is no double step, en passant or castling.</li>
+          <li>White starts on rank 1 of boards A1 to D1, with pawns on rank 2 of boards A2 to D2. Black mirrors them on boards A4 to D4 and A3 to D3. A pawn promotes on the far rank of the far row of boards: rank 4 of A4 to D4 for White, tinted for you.</li>
+          <li>Checkmate wins. It’s a draw on stalemate, the same position a third time, fifty moves each without a capture or a pawn move, or when only the two kings are left. 4D games are unrated.</li>
+        </ul>
+      </section>
+      <section>
         <h3>Bots</h3>
         <ul>
           <li>Any free seat can take a bot, easy, medium or hard. At least one person has to play.</li>

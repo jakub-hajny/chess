@@ -48,6 +48,8 @@ const MATES: Record<Mode, { pieces: [Color, PieceType, string][]; active?: boole
     pieces: [[0, 'K', 'Red e1'], [0, 'R', 'Blue b4'], [0, 'R', 'Yellow e2'], [1, 'K', 'Blue a1'], [2, 'K', 'Yellow b1']],
     victim: 1,
   },
+  // 4D: the queen steps next to the king in its corner and covers all 15 of its squares; the rook guards her.
+  hyper: { pieces: [[0, 'K', 'A1a1'], [0, 'Q', 'A3c3'], [0, 'R', 'C1c3'], [1, 'K', 'D4d4']], victim: 1 },
 }
 
 /** An enemy queen left where a pawn or knight can take it for nothing. */
@@ -56,9 +58,11 @@ const HANGING: Record<Mode, { color: Color; square: string }> = {
   ffa: { color: 1, square: 'f3' },
   teams: { color: 1, square: 'f3' },
   tri: { color: 1, square: 'Red e3' },
+  // In front of White's pawns on board B2, where two of them can take it.
+  hyper: { color: 1, square: 'B2c3' },
 }
 
-const MODES: Mode[] = ['duel', 'ffa', 'teams', 'tri']
+const MODES: Mode[] = ['duel', 'ffa', 'teams', 'tri', 'hyper']
 
 describe('bot search', () => {
   for (const mode of MODES) {

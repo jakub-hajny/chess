@@ -160,6 +160,9 @@ export function pseudoMoves(pos: Position, from: number): Move[] {
         const two = pawn.double[from]
         if (two >= 0 && !pos.board[two]) pushTo(two)
       }
+      // 4D: forward the other way too.
+      const other = pawn.push2[from]
+      if (other >= 0 && !pos.board[other]) pushTo(other)
       for (const t of pawn.caps[from]) {
         if (canCapture(pos, me, t)) pushTo(t)
         else if (pos.ep && pos.ep.to === t && pos.board[pos.ep.pawn]?.c !== me) out.push({ from, to: t, ep: pos.ep.pawn })
@@ -220,6 +223,15 @@ export function isSafe(pos: Position, m: Move): boolean {
 
 export function legalMovesFrom(pos: Position, from: number): Move[] {
   return pseudoMoves(pos, from).filter(m => isSafe(pos, m))
+}
+
+/** True if a player has any legal move: stops at the first one found. */
+export function hasLegalMove(pos: Position, color: Color): boolean {
+  for (let s = 0; s < pos.board.length; s++) {
+    const p = pos.board[s]
+    if (p && !p.d && p.c === color && pseudoMoves(pos, s).some(m => isSafe(pos, m))) return true
+  }
+  return false
 }
 
 export function legalMoves(pos: Position, color: Color): Move[] {

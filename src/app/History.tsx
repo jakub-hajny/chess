@@ -8,9 +8,16 @@ import { spentText } from './time.ts'
 const pc = (mode: Mode, c: Color) => ({ '--pc': accentOf(mode, c) }) as React.CSSProperties
 const MARK_CLASS: Record<Mark, string> = { '??': 'blunder', '?': 'mistake', '?!': 'dubious' }
 
-/** A square as the move list shows it; on the six-sided board, with a dot in the color of the third it's in. */
+/**
+ * A square as the move list shows it; on the six-sided board, with a dot in
+ * the color of the third it's in; in 4D, with the board's name set apart.
+ */
 function Square({ mode, s }: { mode: Mode; s: number }) {
   const G = geometry(mode)
+  if (G.kind === 'hyper') {
+    const [board, square] = [G.name[s].slice(0, 2), G.name[s].slice(2)]
+    return <span className="sqn" title={`Square ${square} on board ${board}`}><span className="sqb">{board}</span>{square}</span>
+  }
   const region = G.region[s]
   if (region < 0) return <>{G.short[s]}</>
   return (

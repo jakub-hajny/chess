@@ -1,4 +1,4 @@
-import { type Board, type Color, scored } from './board.ts'
+import { type Board, type Color, scored, twoPlayer } from './board.ts'
 import { checkersSetup } from './checkers.ts'
 import { type GameState, MATE_POINTS, type MoveRecord, applyMove, isCheckers, newGame, removePlayer, spawnPiece } from './game.ts'
 import { geometry } from './geometry.ts'
@@ -46,7 +46,7 @@ export function replay(g: GameState): Snapshot[] {
       if (!o || o.ply !== ply) continue
       // Checkers: a player who's out leaves the board.
       if (checkers && g.mode !== 'duel') board = board.map(p => (p && p.c === c ? null : p))
-      else if (g.mode !== 'duel') board = board.map(p => (p && p.c === c && !p.d ? { ...p, d: true } : p))
+      else if (!twoPlayer(g.mode)) board = board.map(p => (p && p.c === c && !p.d ? { ...p, d: true } : p))
       if (scored(g.mode) && o.by !== undefined && (o.reason === 'checkmate' || o.reason === 'kingCaptured')) {
         scores[o.by] += MATE_POINTS
       }
@@ -56,7 +56,7 @@ export function replay(g: GameState): Snapshot[] {
   const snap = (ply: number) => {
     const active = COLORS.map(c => !(g.out[c] && g.out[c]!.ply <= ply))
     // A 1v1 game ends when someone goes out; a mated king still shows its check.
-    const pos = { mode: g.mode, board, active: g.mode === 'duel' ? active.map(() => true) : active, castling: g.castling }
+    const pos = { mode: g.mode, board, active: twoPlayer(g.mode) ? active.map(() => true) : active, castling: g.castling }
     snaps.push({
       ply,
       board,

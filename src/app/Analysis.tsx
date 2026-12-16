@@ -6,7 +6,7 @@ import {
 import { type Action, DECIDED, sameAction } from '../ai/search.ts'
 import {
   type Color, type GameState, type Mode, type Promo, type Snapshot, PROMOS,
-  applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, scored, spawnPiece, statesOf, toPgn, toSan,
+  applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, scored, spawnPiece, statesOf, toPgn, toSan, twoPlayer,
 } from '../engine/index.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
@@ -28,7 +28,7 @@ function snapOf(g: GameState): Snapshot {
     scores: g.scores,
     turn: g.result ? null : g.turn,
     last: g.history.at(-1) ?? null,
-    checked: colors.filter(c => (g.mode === 'duel' || g.active[c]) && kingSquare(g.board, c) >= 0 && inCheck(g, c)).map(c => kingSquare(g.board, c)),
+    checked: colors.filter(c => (twoPlayer(g.mode) || g.active[c]) && kingSquare(g.board, c) >= 0 && inCheck(g, c)).map(c => kingSquare(g.board, c)),
   }
 }
 
@@ -65,6 +65,13 @@ function evalText(g: GameState, look: Look, name: (c: Color) => string): string 
       }
       const w = (g.turn === 0 ? cp : -cp) / 100
       return `${w > 0 ? '+' : w < 0 ? '−' : ''}${Math.abs(w).toFixed(2)} · ${Math.abs(w) < 0.2 ? 'about even' : `${w > 0 ? 'White' : 'Black'} is better`}`
+    }
+    case 'hyper': {
+      const lead = g.turn === 0 ? cp : -cp
+      const side = lead > 0 ? 'White' : 'Black'
+      if (Math.abs(lead) > DECIDED) return `${side} can force a win.`
+      if (Math.abs(lead) < 20) return 'About even.'
+      return `${side} ahead by ${(Math.abs(lead) / 100).toFixed(1)} pawns.`
     }
     case 'teams': {
       const lead = g.turn === 0 || g.turn === 2 ? cp : -cp
@@ -332,8 +339,9 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
           <EvalGraph
             mode={mode} graph={graph} at={line ? line.from : view} names={name} marks={marks} onGo={goTo}
             moverOf={i => game.history[i].color}
-            title={mode === 'duel' ? 'White’s chance of winning' : mode === 'teams' ? `${TEAM_A}’s lead, in pawns` : 'Points plus material, in pawns'}
-            curveName={c => (mode === 'duel' ? 'White' : mode === 'teams' ? TEAM_A : name(c))}
+            title={mode === 'duel' ? 'White’s chance of winning' : mode === 'hyper' ? 'White’s lead, in pawns'
+              : mode === 'teams' ? `${TEAM_A}’s lead, in pawns` : 'Points plus material, in pawns'}
+            curveName={c => (twoPlayer(mode) ? 'White' : mode === 'teams' ? TEAM_A : name(c))}
           />
           <Tallies mode={mode} tallies={tallies} name={name} />
           <MoveTable game={game} names={name} at={line ? line.from : view} onGo={goTo} marks={marks} />

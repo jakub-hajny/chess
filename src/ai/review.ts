@@ -145,8 +145,9 @@ function standing(snap: Snapshot, c: Color, mode: Mode): number {
 
 /**
  * The evaluation graph. 1v1: White's chance of winning. Teams: the lead of
- * the first team (the second player's partner), in pawns. Free-for-all and
- * three players: each player's points plus material, which needs no engine.
+ * the first team (the second player's partner), in pawns; 4D: White's lead,
+ * in pawns. Free-for-all and three players: each player's points plus
+ * material, which needs no engine.
  */
 export function graph(mode: Mode, states: GameState[], snaps: Snapshot[], looks: (Look | undefined)[]): Graph {
   if (mode === 'duel') {
@@ -158,7 +159,7 @@ export function graph(mode: Mode, states: GameState[], snaps: Snapshot[], looks:
     })
     return { curves: [{ color: 0, values }], min: 0, max: 100, mid: 50, unit: 'chance' }
   }
-  if (mode === 'teams') {
+  if (mode === 'teams' || mode === 'hyper') {
     const values = states.map((g, k) => {
       const look = looks[k]
       if (!look || look.cp === null) return null

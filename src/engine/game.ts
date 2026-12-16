@@ -1,8 +1,8 @@
-import { type Board, type Color, type PieceType, scored } from './board.ts'
+import { type Board, type Color, type PieceType, scored, twoPlayer } from './board.ts'
 import { checkersMoves, checkersSetup } from './checkers.ts'
 import { colorName, geometry } from './geometry.ts'
 import {
-  type Mode, type Position, type Promo, PROMOS, attackersOf, inCheck, isAttacked, kingSquare, legalMoves,
+  type Mode, type Position, type Promo, PROMOS, attackersOf, hasLegalMove, inCheck, isAttacked, kingSquare,
   legalMovesFrom, opponents, partner, playOnBoard,
 } from './moves.ts'
 
@@ -100,11 +100,13 @@ const colorsOf = (g: { mode: Mode }) => geometry(g.mode).colors
 
 export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: SpawnCosts | null = null): GameState {
   const m = { mode }
+  const G = geometry(mode)
   const g: GameState = {
     mode,
-    board: geometry(mode).setup.slice(),
+    board: G.setup.slice(),
     active: each(m, true),
-    castling: colorsOf(m).map(() => [true, true] as [boolean, boolean]),
+    // No castling where the board has none (4D).
+    castling: G.colors.map(c => [G.castle[c].king >= 0, G.castle[c].king >= 0] as [boolean, boolean]),
     turn: 0,
     scores: each(m, 0),
     out: each(m, null),
@@ -117,7 +119,7 @@ export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: S
     time: each(m, clock?.base ?? 0),
     since: at,
   }
-  if (mode === 'duel') {
+  if (twoPlayer(mode)) {
     g.ep = null
     g.seen = [positionKey(g)]
   }
@@ -173,7 +175,7 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   g.agreed[color] = false
   if (isCheckers(g)) return checkersOut(g, color, reason)
   // In 1v1 the game is over, so the loser's pieces keep their color.
-  if (g.mode !== 'duel') g.board = g.board.map(p => (p && p.c === color && !p.d ? { ...p, d: true } : p))
+  if (!twoPlayer(g.mode)) g.board = g.board.map(p => (p && p.c === color && !p.d ? { ...p, d: true } : p))
   if (scored(g.mode) && by !== undefined && (reason === 'checkmate' || reason === 'kingCaptured')) {
     g.scores[by] += MATE_POINTS
   }
@@ -181,7 +183,7 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   const name = (c: Color) => colorName(g.mode, c)
   const text = `${name(color)} ${OUT_TEXT[reason]}${by === undefined ? '' : ` by ${name(by)}`}`
 
-  if (g.mode === 'duel') {
+  if (twoPlayer(g.mode)) {
     const other = (1 - color) as Color
     if (reason === 'stalemate') g.result = { winners: [], reason: `Draw: ${text}.` }
     else if (reason === 'timeout' && loneKing(g.board, other)) {
@@ -257,7 +259,7 @@ function advanceTurn(g: GameState) {
       eliminate(g, next, g.board.some(p => p?.c === next) ? 'noMoves' : 'noPieces')
       continue
     }
-    if (legalMoves(g, next).length || canSpawnNow(g, next)) return
+    if (hasLegalMove(g, next) || canSpawnNow(g, next)) return
     if (inCheck(g, next)) eliminate(g, next, 'checkmate', mateCredit(g, next))
     else eliminate(g, next, 'stalemate')
   }
@@ -291,10 +293,15 @@ function loneKing(board: Board, c: Color): boolean {
   return board.every(p => !p || p.c !== c || p.t === 'K')
 }
 
-/** Neither side can ever checkmate: kings alone, plus one knight or bishop, or bishops all on one shade. */
+/**
+ * Neither side can ever checkmate: kings alone, plus one knight or bishop, or
+ * bishops all on one shade. In 4D, only kings alone: a king there has room to
+ * run, but what little material can still mate is not worked out.
+ */
 function tooLittle(g: GameState): boolean {
   const shade = geometry(g.mode).shade
   const rest = g.board.flatMap((p, s) => (p && p.t !== 'K' ? [{ t: p.t, s }] : []))
+  if (g.mode === 'hyper') return rest.length === 0
   if (rest.some(p => p.t !== 'B' && p.t !== 'N')) return false
   if (rest.length <= 1) return true
   return rest.every(p => p.t === 'B' && shade[p.s] === shade[rest[0].s])
@@ -347,7 +354,7 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
   g.board = playOnBoard(g.mode, g.board, m)
   refreshCastling(g)
   g.agreed = each(g, false)
-  if (g.mode === 'duel') {
+  if (twoPlayer(g.mode)) {
     const pawn = geometry(g.mode).pawn[color]
     g.ep = piece.t === 'P' && pawn.double[m.from] === m.to ? { to: pawn.push[m.from], pawn: m.to } : null
     if (piece.t === 'P' || captured) g.seen = []
@@ -383,7 +390,7 @@ function finishTurn(g: GameState, record: Omit<MoveRecord, 'text'>) {
   })
   ;(record as MoveRecord).text = notation(g.mode, record)
   if (!g.result) advanceTurn(g)
-  if (!g.result && g.mode === 'duel') checkDraws(g)
+  if (!g.result && twoPlayer(g.mode)) checkDraws(g)
 }
 
 /**

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   type Board as BoardT, type CheckersMove, type Color, type GameState, type Mode, type Promo, type Snapshot, type Variant, PROMOS,
   canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, geometry, inCheck, isCheckers, kingSquare, legalMovesFrom, partner,
-  premoveTargets, replay, scored, spawnSquares, squareName,
+  premoveTargets, ratable, replay, scored, spawnSquares, squareName, twoPlayer,
 } from '../engine/index.ts'
 import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
 import { AccountButton, AccountMark } from './Account.tsx'
@@ -337,8 +337,8 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   }
 
   const strip = place.includes('strip')
-  // Checkers games are unrated: no rating beside the name.
-  const rating = s.rating !== undefined && variantOf(room) === 'chess' && (
+  // Checkers and 4D games are unrated: no rating beside the name.
+  const rating = s.rating !== undefined && variantOf(room) === 'chess' && ratable(room.game?.mode ?? room.mode) && (
     <span className="prating" title={s.provisional ? 'Rating, provisional: under 20 rated games' : 'Rating'}>
       {s.rating}{s.provisional ? '?' : ''}
     </span>
@@ -419,7 +419,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         )}
         {seat === null && room.rated && !me && <p className="muted">This game is rated: sign in to take a seat.</p>}
         {seat === null
-          ? <p className="muted">{room.mode === 'duel' ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
+          ? <p className="muted">{twoPlayer(room.mode) ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
           : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
         {/* Near the top, so it's in reach on a phone; the settings below can be changed until then. */}
         <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
@@ -446,7 +446,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         {checkers && <p className="muted">Czech rules: taking is compulsory and kings fly. Checkers games are unrated.</p>}
       </div>
 
-      {!checkers && (
+      {!checkers && ratable(room.mode) && (
         <div className="card">
           <h3>Rating</h3>
           <RatedPicker room={room} seat={seat} signedIn={!!me} />
@@ -463,6 +463,7 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         <h3>Mode</h3>
         <ModePicker mode={room.mode} variant={room.variant}
           onChange={m => (seat === null ? showError('Take a seat to change the mode.') : send({ t: 'mode', mode: m }))} />
+        {room.mode === 'hyper' && <p className="muted">4D games are unrated. How the pieces move between boards is under Rules.</p>}
       </div>
 
       {scored(room.mode) && !checkers && (

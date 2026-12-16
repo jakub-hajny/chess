@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type Mode, type Variant, checkersSetup, geometry } from '../engine/index.ts'
+import { type Mode, type Variant, checkersSetup, geometry, hasCheckers } from '../engine/index.ts'
 import { CODE_RE } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { useAccount } from './account.ts'
@@ -13,6 +13,7 @@ const MODE_CARDS: [Mode, string, string][] = [
   ['teams', '2v2 teams', 'Four players: Red & Yellow against Blue & Green.'],
   ['duel', '1v1', 'Ordinary chess for two, white against black.'],
   ['tri', '3 players', 'Three armies on a six-sided board, points for captures and mates.'],
+  ['hyper', '4D', 'Chess for two on sixteen small boards: pieces move across them as well as along them.'],
 ]
 
 const CHECKERS_CARDS: [Mode, string, string][] = [
@@ -53,6 +54,7 @@ const HERO_BOARD: Record<Mode, string> = {
   teams: 'four players around a cross-shaped board',
   duel: 'an ordinary board for two',
   tri: 'three players on a six-sided board',
+  hyper: 'a 4D board of sixteen small boards',
 }
 
 const HERO_LABEL: Record<Mode, string> = {
@@ -60,6 +62,7 @@ const HERO_LABEL: Record<Mode, string> = {
   teams: 'The starting position: four armies around a cross-shaped board',
   duel: 'The starting position of an ordinary chess game',
   tri: 'The starting position: three armies on a six-sided board',
+  hyper: 'The starting position of 4D chess: sixteen small boards in a 4 by 4 grid',
 }
 
 export function Home() {
@@ -101,7 +104,7 @@ export function Home() {
         </div>
         <div className="hero-text">
           <h1>Crossboard</h1>
-          <p className="lede">Chess and checkers for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
+          <p className="lede">Chess, 4D chess and checkers for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
 
           <form className="card" onSubmit={create}>
             {me ? (
@@ -112,7 +115,11 @@ export function Home() {
                 <input value={name} maxLength={20} autoComplete="nickname" placeholder="e.g. Jakub" onChange={e => setName(e.target.value)} />
               </label>
             )}
-            <VariantPicker variant={variant} onChange={setVariant} />
+            <VariantPicker variant={variant} onChange={v => {
+              setVariant(v)
+              // 4D has no checkers: fall back to its two-player board.
+              if (v === 'checkers' && !hasCheckers(mode)) setMode('duel')
+            }} />
             <ModePicker mode={mode} onChange={setMode} variant={variant} />
             <button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create a game'}</button>
           </form>

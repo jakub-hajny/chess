@@ -23,13 +23,20 @@ export type Variant = 'chess' | 'checkers'
 /**
  * What kind of game: four players on the cross board, free-for-all or in
  * teams; ordinary chess for two (`duel`); or three players on the six-sided
- * board (`tri`), free-for-all.
+ * board (`tri`), free-for-all; or 4D chess for two on a 4×4×4×4 board
+ * (`hyper`).
  */
-export type Mode = 'ffa' | 'teams' | 'duel' | 'tri'
-export const MODES: readonly Mode[] = ['ffa', 'teams', 'duel', 'tri']
+export type Mode = 'ffa' | 'teams' | 'duel' | 'tri' | 'hyper'
+export const MODES: readonly Mode[] = ['ffa', 'teams', 'duel', 'tri', 'hyper']
 export const isMode = (v: unknown): v is Mode => MODES.includes(v as Mode)
 /** Modes scored with points for captures and mates. */
 export const scored = (mode: Mode) => mode === 'ffa' || mode === 'tri'
+/** White against Black, where the game ends when one of them is out: ordinary chess and 4D chess. */
+export const twoPlayer = (mode: Mode) => mode === 'duel' || mode === 'hyper'
+/** Modes a game can be rated in: all but 4D, where skill at ordinary chess barely carries over. */
+export const ratable = (mode: Mode) => mode !== 'hyper'
+/** Modes that can be played as checkers: all but 4D. */
+export const hasCheckers = (mode: Mode) => mode !== 'hyper'
 
 export interface Piece {
   /** Owner. */

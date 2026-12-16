@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
   PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
-  scored, spawnPiece,
+  hasCheckers, ratable, scored, spawnPiece,
 } from '../src/engine/index.ts'
 import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
@@ -87,7 +87,8 @@ export class GameRoom extends DurableObject<Env> {
   async init(code: string, mode: Mode, variant: Variant = 'chess'): Promise<boolean> {
     if (this.room) return false
     this.room = {
-      code, variant, mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
+      // 4D has no checkers.
+      code, variant: hasCheckers(mode) ? variant : 'chess', mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
       saved: null, rated: false, ratings: null,
     }
     await this.save()
@@ -407,7 +408,9 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
         if (!isMode(msg.mode)) return
+        if (r.variant === 'checkers' && !hasCheckers(msg.mode)) throw new Refused('There’s no 4D checkers: switch to chess first.')
         r.mode = msg.mode
+        if (!ratable(r.mode)) r.rated = false
         this.reseat()
         break
       }
@@ -521,6 +524,7 @@ export class GameRoom extends DurableObject<Env> {
         this.seated(ws)
         if (msg.on === true) {
           if (r.variant === 'checkers') throw new Refused('Checkers games are unrated.')
+          if (!ratable(r.mode)) throw new Refused('4D games are unrated.')
           if (r.seats.some(s => s?.bot)) throw new Refused('Bots don’t play rated games. Remove them first.')
           if (r.seats.some(s => s && !s.user)) throw new Refused('Everyone at the board must be signed in for a rated game.')
         }
@@ -534,6 +538,11 @@ export class GameRoom extends DurableObject<Env> {
         if (msg.variant === 'checkers') {
           if (r.seats.some(s => s?.bot)) throw new Refused('There are no checkers bots yet: remove the bots first.')
           r.rated = false
+          // 4D has no checkers: play it on the ordinary board instead, with the same two seats.
+          if (!hasCheckers(r.mode)) {
+            r.mode = 'duel'
+            this.reseat()
+          }
         }
         r.variant = msg.variant
         break

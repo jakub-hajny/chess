@@ -1,11 +1,14 @@
 # Crossboard
 
-Chess and checkers you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes, for either game:
+Chess and checkers you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes for either game, and a fifth for chess:
 
 - **Free-for-all**: four players on a cross-shaped board, with points for captures and checkmates.
 - **2v2 teams** on the same board.
 - **1v1**: ordinary chess.
 - **3 players** on a six-sided board, free-for-all with points.
+- **4D**: chess for two on a 4×4×4×4 board, drawn as sixteen small boards in a 4 by 4 grid. A square is named by its board, then its place on it: B1c1 is square c1 on board B1.
+
+**4D chess** adds two directions to the usual two: a piece can also move to the same square on the board beside it, or above or below it. Rooks move straight in any one of the four directions, bishops diagonally across two, three or all four at once, knights two steps in one direction and one in another. Pawns move forward up a rank or up a row of boards, capture one step forward plus one sideways, and promote on the far rank of the far row of boards; there's no double step, en passant or castling. Each side's pawns start one row of boards in front of its pieces, so nothing can be taken on the first move. Picking a piece outlines its square on every other board. Otherwise it plays like 1v1, with the same draws, except that only two lone kings count as too little to mate. 4D games are unrated; its bots and analysis use Crossboard's own search. The board is `hyper()` in `src/engine/geometry.ts`.
 
 **Checkers** uses Czech rules (česká dáma) on every board: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet. The rules are in `src/engine/checkers.ts`.
 
@@ -18,7 +21,7 @@ For people playing in the same room there are two more pages, which need no game
 - **`/local`**: 1v1 on one device. The board turns to whoever is on move, or stays put with Black's side upside down for a device lying flat between two players.
 - **`/clock`**: a chess clock for a game on a real board. Each half of the screen is one side's clock; the far half is upside down. It does increment or delay, a different time for each side, pause, and keeps the screen on while it runs.
 
-The full rules are on the home page and in `src/app/Rules.tsx`. Every board is described by its squares' corners in `src/engine/geometry.ts`, and the moves are worked out from how the squares touch.
+The full rules are on the home page and in `src/app/Rules.tsx`. Every flat board is described by its squares' corners in `src/engine/geometry.ts`, and the moves are worked out from how the squares touch; the 4D board's moves come from its squares' four coordinates.
 
 ## How it works
 
@@ -45,7 +48,7 @@ Anyone can play as a guest. With an account (a name and a password, no email), y
 
 ### Ratings
 
-One Elo rating for every mode, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit. The rules are in `src/engine/rating.ts`.
+One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit. The rules are in `src/engine/rating.ts`.
 
 - Everyone starts at 1200. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
 - **1v1:** ordinary Elo.

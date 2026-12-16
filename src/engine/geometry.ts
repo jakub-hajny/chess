@@ -12,6 +12,9 @@
 // - A knight makes one rook step then one bishop step onward, or the other
 //   way round, which in the middle of the six-sided board reaches more cells.
 // - A king makes one rook or bishop step.
+//
+// The 4D board is the exception: its squares have four coordinates, so its
+// moves are worked out from those instead (see `hyper` below).
 
 import {
   BACK, type Board, COLORS, COLOR_NAMES, type Color, type Mode, PROMOTION_RANK, type PieceType, ROOK_FILE_K, ROOK_FILE_Q,
@@ -21,11 +24,13 @@ import {
 /** A point on the drawn board, y pointing down. */
 export type Pt = [number, number]
 
-export type BoardKind = 'cross' | 'square' | 'hex'
+export type BoardKind = 'cross' | 'square' | 'hex' | 'hyper'
 
 export interface PawnTable {
   /** The square one step forward, or -1. */
   push: number[]
+  /** On the 4D board, where pawns go forward two ways: the square one step forward the other way, or -1. */
+  push2: number[]
   /** The square two steps forward from the pawns' starting row, or -1. */
   double: number[]
   /** Squares the pawn captures on. */
@@ -94,6 +99,10 @@ export interface Geometry {
   height: number
   /** Degrees to turn the drawing by per seat, to bring a player's side to the bottom. */
   turn: number
+  /** 4D: the small boards the drawing is made of, by name, with their squares. Empty on the other boards. */
+  groups: { name: string; cells: number[] }[]
+  /** 4D: each square's twins, the same square on every other small board. Empty on the other boards. */
+  twins: number[][]
 }
 
 interface Spec {
@@ -230,6 +239,7 @@ function build(spec: Spec): Geometry {
     caps.forEach((ts, s) => ts.forEach(t => from[t].push(s)))
     pawn[c] = {
       push,
+      push2: range.map(() => -1),
       double: range.map(s => (push[s] >= 0 && spec.startRow(c, s) ? beyond(s, push[s]) : -1)),
       caps,
       from,
@@ -276,7 +286,7 @@ function build(spec: Spec): Geometry {
     short: range.map(s => (isCell[s] ? spec.short(s) : '')),
     file: range.map(s => (isCell[s] ? spec.file(s) : '')),
     region: range.map(s => (isCell[s] ? spec.region(s) : -1)),
-    poly, center, pieceSize, width: spec.width, height: spec.height, turn: spec.turn,
+    poly, center, pieceSize, width: spec.width, height: spec.height, turn: spec.turn, groups: [], twins: range.map(() => []),
   }
 }
 
@@ -421,8 +431,173 @@ function hex(): Geometry {
   })
 }
 
-const BOARD_OF: Record<Mode, BoardKind> = { ffa: 'cross', teams: 'cross', duel: 'square', tri: 'hex' }
-const builders: Record<BoardKind, () => Geometry> = { cross, square, hex }
+/**
+ * 4D chess: a 4×4×4×4 board for two. A square has four coordinates: its file
+ * x (a–d) and rank y (1–4) on a small 4×4 board, and that board's column z
+ * (A–D) and row w (1–4) in a 4×4 grid of boards. It is named board first,
+ * then square: B1c1 is square c1 on board B1. Index: ((w * 4 + z) * 4 + y) * 4 + x.
+ *
+ * - A rook moves along any one of the four directions: along a file or rank,
+ *   or to the same square on the boards beside, above or below.
+ * - A bishop moves diagonally across two, three or all four directions at once.
+ * - A queen moves either way; a king one step in any of 80 directions.
+ * - A knight moves two along one direction and one along another.
+ * - Pawns go forward two ways, up a rank or up a row of boards, and capture one
+ *   step forward either way plus one step sideways (along a file or a column
+ *   of boards). They promote on the far rank of the far row of boards: rank 4
+ *   of boards A4–D4 for White. There is no double step, en passant or castling.
+ *
+ * White's pieces start on rank 1 of boards A1–D1 and their pawns on rank 2 of
+ * boards A2–D2; Black's mirror them on rank 4 of A4–D4 and rank 3 of A3–D3.
+ * Every line out of the back rows is then closed by the pawns, so nothing can
+ * be taken on the first move.
+ */
+function hyper(): Geometry {
+  const N = 4
+  const SLOTS = N ** 4
+  const GAP = 0.6
+  // Room around the grid for each small board's name, above it as the viewer sees it.
+  const MARGIN = 0.55
+  const side = MARGIN * 2 + N * N + GAP * (N - 1)
+  const idx = (v: number[]) => ((v[3] * N + v[2]) * N + v[1]) * N + v[0]
+  const range = Array.from({ length: SLOTS }, (_, i) => i)
+  // Worked out once: the board is built on the server too, where a message gets only a few ms.
+  const C = range.map(s => [s % N, (s >> 2) % N, (s >> 4) % N, s >> 6])
+  const on = (v: number) => v >= 0 && v < N
+  const boardName = (z: number, w: number) => 'ABCD'[z] + (w + 1)
+  const name = (s: number) => boardName(C[s][2], C[s][3]) + letter(C[s][0]) + (C[s][1] + 1)
+
+  // Every direction: each coordinate steps -1, 0 or +1, not all 0.
+  const dirs: number[][] = []
+  for (let i = 0; i < 81; i++) dirs.push([0, 1, 2, 3].map(k => (Math.floor(i / 3 ** k) % 3) - 1))
+  const real = dirs.filter(d => d.some(v => v))
+  /** The square a step d (any size) away from s, or -1 off the board. */
+  const moved = (s: number, d: number[]) => {
+    const c = C[s]
+    return on(c[0] + d[0]) && on(c[1] + d[1]) && on(c[2] + d[2]) && on(c[3] + d[3]) ? s + d[0] + N * d[1] + N * N * d[2] + N * N * N * d[3] : -1
+  }
+  /** The squares steps ds away from s that are on the board. */
+  const steps = (s: number, ds: number[][]) => {
+    const out: number[] = []
+    for (const d of ds) {
+      const t = moved(s, d)
+      if (t >= 0) out.push(t)
+    }
+    return out
+  }
+  // Rook, bishop and king moves in one pass over the 80 directions. A ray's
+  // length follows from the square's coordinates, and its squares are evenly
+  // spaced in index.
+  const straight = real.map(d => d.filter(v => v).length === 1)
+  const offs = real.map(d => d[0] + N * d[1] + N * N * d[2] + N * N * N * d[3])
+  const rook: number[][][] = []
+  const bishop: number[][][] = []
+  const king: number[][] = []
+  for (const s of range) {
+    const c = C[s]
+    const [r, b, k]: [number[][], number[][], number[]] = [[], [], []]
+    for (let j = 0; j < real.length; j++) {
+      const d = real[j]
+      let n = N
+      for (let a = 0; a < 4; a++) if (d[a]) n = Math.min(n, d[a] > 0 ? N - 1 - c[a] : c[a])
+      if (!n) continue
+      const ray = new Array<number>(n)
+      for (let i = 0; i < n; i++) ray[i] = s + offs[j] * (i + 1)
+      ;(straight[j] ? r : b).push(ray)
+      k.push(ray[0])
+    }
+    rook.push(r)
+    bishop.push(b)
+    king.push(k)
+  }
+  const knightSteps: number[][] = []
+  for (let a = 0; a < 4; a++) {
+    for (let b = 0; b < 4; b++) {
+      if (a === b) continue
+      for (const da of [-2, 2]) for (const db of [-1, 1]) knightSteps.push([0, 1, 2, 3].map(k => (k === a ? da : k === b ? db : 0)))
+    }
+  }
+
+  const unit = (k: number, n: number) => [0, 1, 2, 3].map(j => (j === k ? n : 0))
+  const pawn: PawnTable[] = [0, 1].map(c => {
+    const f = c === 0 ? 1 : -1
+    // One step forward (up a rank or a row of boards) and one sideways (along a file or a column of boards).
+    const capSteps = [1, 3].flatMap(fk => [0, 2].flatMap(sk => [-1, 1].map(d => [0, 1, 2, 3].map(k => (k === fk ? f : k === sk ? d : 0)))))
+    const caps = range.map(s => steps(s, capSteps))
+    const from: number[][] = range.map(() => [])
+    caps.forEach((ts, s) => ts.forEach(t => from[t].push(s)))
+    const far = c === 0 ? N - 1 : 0
+    const [up, upBoard] = [unit(1, f), unit(3, f)]
+    return {
+      push: range.map(s => moved(s, up)),
+      push2: range.map(s => moved(s, upBoard)),
+      double: range.map(() => -1),
+      caps,
+      from,
+      promotes: range.map(s => C[s][1] === far && C[s][3] === far),
+    }
+  })
+
+  // Back rows, by board column then file: rooks in the corners, the king and queen on board B.
+  const BACK4 = ['RNNR', 'BQKB', 'BNNB', 'RBBR']
+  const setup: Board = new Array(SLOTS).fill(null)
+  for (let z = 0; z < N; z++) {
+    for (let x = 0; x < N; x++) {
+      setup[idx([x, 0, z, 0])] = { c: 0, t: BACK4[z][x] as PieceType }
+      setup[idx([x, 1, z, 1])] = { c: 0, t: 'P' }
+      setup[idx([x, N - 2, z, N - 2])] = { c: 1, t: 'P' }
+      setup[idx([x, N - 1, z, N - 1])] = { c: 1, t: BACK4[z][x] as PieceType }
+    }
+  }
+  const noSide: CastleSide = { rook: -1, kingTo: -1, rookTo: -1, empty: [], pass: -1 }
+  const EDGES = [unit(1, -1), unit(0, 1), unit(1, 1), unit(0, -1)]
+
+  const corners = range.map(s => {
+    const [x, y, z, w] = C[s]
+    return squareCorners(MARGIN + z * (N + GAP) + x, MARGIN + (N - 1 - w) * (N + GAP) + (N - 1 - y))
+  })
+  const groups: Geometry['groups'] = []
+  for (let w = 0; w < N; w++) {
+    for (let z = 0; z < N; z++) groups.push({ name: boardName(z, w), cells: range.filter(s => C[s][2] === z && C[s][3] === w) })
+  }
+
+  return {
+    kind: 'hyper',
+    slots: SLOTS,
+    cells: range,
+    isCell: range.map(() => true),
+    colors: [0, 1],
+    names: ['White', 'Black'],
+    shade: range.map(s => ((C[s][0] + C[s][1]) % 2 === 0 ? 1 : 0)),
+    // Across each drawn edge (bottom, right, top, left), on the same small board.
+    nb: range.map(s => EDGES.map(d => moved(s, d))),
+    rook,
+    bishop,
+    knight: range.map(s => steps(s, knightSteps)),
+    king,
+    pawn,
+    castle: [0, 1].map(() => ({ king: -1, sides: [noSide, noSide] as [CastleSide, CastleSide] })),
+    setup,
+    spawnZone: [[], []],
+    homeRows: [[], []],
+    name: range.map(name),
+    short: range.map(name),
+    // Pawn captures name only the square taken on: a file letter alone would be ambiguous.
+    file: range.map(() => ''),
+    region: range.map(() => -1),
+    poly: corners,
+    center: corners.map(p => [p[0][0] + 0.5, p[2][1] + 0.5] as Pt),
+    pieceSize: range.map(() => 1),
+    width: side,
+    height: side,
+    turn: 180,
+    groups,
+    twins: range.map(s => groups.map(g => g.cells[s % (N * N)]).filter(t => t !== s)),
+  }
+}
+
+const BOARD_OF: Record<Mode, BoardKind> = { ffa: 'cross', teams: 'cross', duel: 'square', tri: 'hex', hyper: 'hyper' }
+const builders: Record<BoardKind, () => Geometry> = { cross, square, hex, hyper }
 const built = new Map<BoardKind, Geometry>()
 
 /** The board a mode is played on. */
