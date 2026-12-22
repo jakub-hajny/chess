@@ -17,7 +17,7 @@ import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, listNames, placeOf, signedChang
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker, VariantPicker } from './Home.tsx'
 import { navigate } from './nav.ts'
-import { connect, disconnect, send, setName, setPremove, showError, useRoom } from './net.ts'
+import { connect, disconnect, play, send, setName, setPremove, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
@@ -28,7 +28,9 @@ function useNow(ticking: boolean) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!ticking) return
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const tick = () => setNow(Date.now())
+    tick()
+    const id = setInterval(tick, 1000)
     return () => clearInterval(id)
   }, [ticking])
   return now
@@ -49,7 +51,7 @@ export function Room({ code }: { code: string }) {
     return disconnect
   }, [code])
 
-  const { conn, room, seat, error, premove } = useRoom()
+  const { conn, room, seat, error, premove, unsent } = useRoom()
   const typed = useRoom(s => s.name)
   // Signed in, you play under your account name.
   const me = useAccount(s => s.me)
@@ -172,9 +174,9 @@ export function Room({ code }: { code: string }) {
     const next = along.filter(m => m.path[path.length] === to)
     // Clicking straight on where a move ends plays it, if no other move ends there.
     const ends = along.filter(m => m.path.at(-1) === to)
-    const play = next.length === 1 ? next[0] : !next.length && ends.length === 1 ? ends[0] : null
-    if (play) {
-      send({ t: 'move', from: play.path[0], to: play.path.at(-1)!, path: play.path })
+    const only = next.length === 1 ? next[0] : !next.length && ends.length === 1 ? ends[0] : null
+    if (only) {
+      play({ t: 'move', from: only.path[0], to: only.path.at(-1)!, path: only.path })
       setSelected(null)
       return true
     }
@@ -190,7 +192,7 @@ export function Room({ code }: { code: string }) {
     if (!options.length) return false
     if (options.length > 1) setPromo({ from, to })
     else {
-      send({ t: 'move', from, to })
+      play({ t: 'move', from, to })
       setSelected(null)
     }
     return true
@@ -199,7 +201,7 @@ export function Room({ code }: { code: string }) {
   const onSquare = (s: number) => {
     if (promo || past) return
     if (spawning && spawnAt.includes(s)) {
-      send({ t: 'spawn', piece: spawning, to: s })
+      play({ t: 'spawn', piece: spawning, to: s })
       setSpawning(null)
       return
     }
@@ -231,6 +233,11 @@ export function Room({ code }: { code: string }) {
     send({ t: 'sit', seat: c, name: name.trim() })
   }
 
+  const offline = conn === 'retrying'
+  // This player's own move that hasn't got through is marked like a premove, which it now is.
+  const held = offline && unsent?.as === undefined ? unsent : null
+  const lined = premove ?? (held && { from: held.t === 'move' ? held.from : held.to, to: held.to })
+
   // Name cards: in the board's empty corners, or for 1v1 above and below it.
   const n = G.colors.length
   const plates = G.colors.map(c => {
@@ -249,7 +256,6 @@ export function Room({ code }: { code: string }) {
         <a href="/" className="brand">Crossboard</a>
         <span className="code" title="Game code">{room.code}</span>
         {room.watchers > 0 && <span className="muted">{room.watchers} watching</span>}
-        {conn === 'retrying' && <span className="warn">Reconnecting…</span>}
         <AccountButton />
       </header>
 
@@ -271,7 +277,7 @@ export function Room({ code }: { code: string }) {
             last={lastMove ? { from: lastMove.from, to: lastMove.to, color: lastMove.color } : null}
             checked={shown?.checked ?? []}
             promoFor={mode === 'duel' ? null : seat}
-            premove={past ? null : premove}
+            premove={past ? null : lined}
             onCancel={() => {
               setSelected(null)
               setPremove(null)
@@ -287,7 +293,7 @@ export function Room({ code }: { code: string }) {
               <p>Promote to</p>
               <div>
                 {PROMOS.map((p: Promo) => (
-                  <button key={p} aria-label={p} onClick={() => { send({ t: 'move', ...promo, promo: p }); setPromo(null); setSelected(null) }}>
+                  <button key={p} aria-label={p} onClick={() => { play({ t: 'move', ...promo, promo: p }); setPromo(null); setSelected(null) }}>
                     <PieceIcon t={p} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={48} />
                   </button>
                 ))}
@@ -317,7 +323,8 @@ export function Room({ code }: { code: string }) {
           </details>
         </aside>
       </div>
-      {error && <div className="toast" role="alert">{error}</div>}
+      {error ? <div className="toast" role="alert">{error}</div>
+        : offline && <div className="toast" role="status">Connection lost. Reconnecting…{held && ' Your move will be sent as soon as it’s back.'}</div>}
     </main>
   )
 }
@@ -356,7 +363,7 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   const out = game && snap && !snap.active[color] ? game.out[color] : null
   const toMove = snap?.turn === color
   const timed = !!game?.clock
-  let status = s.online ? '' : s.bot ? 'Waiting' : 'Offline'
+  let status = s.online ? (s.ready ? 'Ready' : '') : s.bot ? 'Waiting' : 'Offline'
   if (game && snap) {
     if (out) status = OUT_SHORT[out.reason]
     else if (toMove && snap.checked.includes(kingSquare(snap.board, color))) status = 'In check'
@@ -432,9 +439,11 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
           ? <p className="muted">{twoPlayer(room.mode) ? 'Pick a side, above or below the board. White moves first.' : 'Pick a free seat in a corner of the board.'}</p>
           : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}
         {/* Near the top, so it's in reach on a phone; the settings below can be changed until then. */}
-        <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
-          {filled < n ? `Start when ${n === 2 ? 'both' : `all ${n}`} seats are taken` : 'Start game'}
-        </button>
+        {room.rated && filled === n ? <ReadyButton room={room} seat={seat} /> : (
+          <button className="primary" disabled={filled < n || seat === null} onClick={() => send({ t: 'start' })}>
+            {filled < n ? `Start when ${n === 2 ? 'both' : `all ${n}`} seats are taken` : 'Start game'}
+          </button>
+        )}
       </div>
 
       <div className="card">
@@ -492,6 +501,25 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   )
 }
 
+/** A rated game moves everyone's rating, so it starts once every player has said they're ready for it as it's set up. */
+function ReadyButton({ room, seat }: { room: RoomView; seat: Color | null }) {
+  const ready = seat !== null && !!room.seats[seat]?.ready
+  const others = colorsOf(room.mode).filter(c => c !== seat && !room.seats[c]?.ready).map(c => who(room, c))
+  return (
+    <>
+      <p>
+        A rated game, {room.clock ? clockLong(room.clock) : 'with no clock'}. It starts once everyone is ready.
+      </p>
+      {seat !== null && (
+        <button className={ready ? 'secondary' : 'primary'} onClick={() => send({ t: 'start', on: !ready })}>
+          {ready ? 'Not ready after all' : 'I’m ready'}
+        </button>
+      )}
+      {others.length > 0 && <p className="muted" aria-live="polite">Waiting for {new Intl.ListFormat('en-GB').format(others)}.</p>}
+    </>
+  )
+}
+
 /** Lobby setting: whether the game changes the players' ratings. */
 function RatedPicker({ room, seat, signedIn }: { room: RoomView; seat: Color | null; signedIn: boolean }) {
   const taken = room.seats.slice(0, colorsOf(room.mode).length).filter(s => s !== null)
@@ -515,7 +543,7 @@ function RatedPicker({ room, seat, signedIn }: { room: RoomView; seat: Color | n
       </div>
       <p className="muted">
         {room.rated
-          ? 'The result changes everyone’s rating. Only signed-in players can sit, and no bots.'
+          ? 'The result changes everyone’s rating, so everyone has to say they’re ready. Only signed-in players can sit, and no bots.'
           : blocked ?? (signedIn ? 'Rated games change everyone’s rating. Everyone must be signed in, with no bots.' : 'Rated games are for signed-in players, with no bots.')}
       </p>
     </>
@@ -626,6 +654,12 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
             <button className="link" onClick={() => setConfirm(true)}>Resign…</button>
           )}
         </div>
+      )}
+
+      {game.result && room.unsaved && (
+        <p className="saved-note" role="status">
+          This game isn’t saved yet: the database isn’t answering. The server is keeping it and will save it as soon as it can{room.rated && ', ratings and all'}.
+        </p>
       )}
 
       {game.result && room.saved && (

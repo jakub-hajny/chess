@@ -1,6 +1,7 @@
-import { type Browser, type Page, expect, test } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { type APIRequestContext, type Browser, type Page, expect, test } from '@playwright/test'
 import { parseSquare } from '../src/engine/index.ts'
-import { GAME_SERVER } from '../playwright.config.ts'
+import { DATABASE, GAME_SERVER } from '../playwright.config.ts'
 
 const API = `http://localhost:${GAME_SERVER}`
 const PASSWORD = 'e2e-only-password-1'
@@ -156,9 +157,15 @@ test('accounts: a signed-in player gets their seat back on another device', asyn
   await expect(page.getByRole('button', { name: 'Black Sit here' })).toBeVisible()
 })
 
-test('accounts: names are unique whatever their case, and ten wrong passwords lock a name', async ({ request }) => {
+/** What the page sends in place of a password. */
+const key = (s: string) => Buffer.from(s.padEnd(32, '.').slice(0, 32)).toString('base64url')
+
+/** Asks the server for something as a visitor with this network address would. */
+const postFrom = (request: APIRequestContext, ip: string, path: string, data: object) =>
+  request.post(`${API}${path}`, { data, headers: { 'CF-Connecting-IP': ip } })
+
+test('accounts: names are unique whatever their case, and ten wrong passwords lock whoever sent them out', async ({ request }) => {
   const name = uniqueName('Dan')
-  const key = (s: string) => Buffer.from(s.padEnd(32, '.').slice(0, 32)).toString('base64url')
   const up = await request.post(`${API}/auth/signup`, { data: { name, key: key('right') } })
   expect(up.status()).toBe(200)
   const again = await request.post(`${API}/auth/signup`, { data: { name: name.toLowerCase(), key: key('other') } })
@@ -172,6 +179,38 @@ test('accounts: names are unique whatever their case, and ten wrong passwords lo
   const right = await request.post(`${API}/auth/login`, { data: { name, key: key('right') } })
   expect(right.status()).toBe(429)
   expect(await right.json()).toEqual({ error: 'Too many wrong passwords. Try again in 15 minutes.' })
+
+  // The owner, somewhere else, isn't locked out by that.
+  expect((await postFrom(request, '203.0.113.9', '/auth/login', { name, key: key('right') })).status()).toBe(200)
+})
+
+test('accounts: many wrong passwords at once don’t get round the lock, and a home counts as one visitor', async ({ request }) => {
+  const name = uniqueName('Eva')
+  await request.post(`${API}/auth/signup`, { data: { name, key: key('right') } })
+  const tries = await Promise.all(Array.from({ length: 25 }, (_, i) =>
+    postFrom(request, `2001:db8:1:2::${i + 1}`, '/auth/login', { name, key: key(`wrong ${i}`) }).then(r => r.status())))
+  expect(tries.filter(s => s === 401)).toHaveLength(9)
+  expect(tries.filter(s => s === 429)).toHaveLength(16)
+  // Another address in the same home is locked out too; the home next door isn't.
+  expect((await postFrom(request, '2001:db8:1:2:aaaa::1', '/auth/login', { name, key: key('right') })).status()).toBe(429)
+  expect((await postFrom(request, '2001:db8:1:3::1', '/auth/login', { name, key: key('right') })).status()).toBe(200)
+})
+
+test('accounts: one visitor can’t make accounts or games without end', async ({ page, request }) => {
+  const crowd = '198.51.100.20'
+  for (let i = 0; i < 40; i++) expect((await postFrom(request, crowd, '/auth/signup', { name: uniqueName(`n${i}`), key: key('right') })).status()).toBe(200)
+  for (let i = 0; i < 30; i++) expect((await postFrom(request, crowd, '/rooms', { mode: 'duel' })).status()).toBe(200)
+  const more = await postFrom(request, crowd, '/auth/signup', { name: uniqueName('more'), key: key('right') })
+  expect(more.status()).toBe(429)
+  expect(await more.json()).toEqual({ error: 'Too many new accounts from your network. Try again in 60 minutes.' })
+  // Everyone else goes on as usual.
+  expect((await postFrom(request, '198.51.100.21', '/auth/signup', { name: uniqueName('other'), key: key('right') })).status()).toBe(200)
+
+  // The page passes on why.
+  await page.route(`${API}/rooms`, r => r.continue({ headers: { ...r.request().headers(), 'cf-connecting-ip': crowd } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Create a game' }).click()
+  await expect(page.getByRole('alert')).toHaveText('You’ve made a lot of games just now. Try again in 10 minutes.')
 })
 
 test('ratings: a rated 1v1 between two accounts moves both ratings and fills the leaderboard', async ({ browser }) => {
@@ -209,7 +248,20 @@ test('ratings: a rated 1v1 between two accounts moves both ratings and fills the
   await b.goto(`/g/${code}`)
   await b.getByRole('button', { name: 'Black Sit here' }).click()
   await expect(a.locator('.plate.strip.top .prating')).toHaveText('1200?')
-  await a.getByRole('button', { name: 'Start game' }).click()
+
+  // It moves both ratings, so it takes both to start it, as it's set up now: any change, and they're asked again.
+  await expect(a.getByRole('button', { name: 'Start game' })).toHaveCount(0)
+  await a.getByRole('button', { name: 'I’m ready' }).click()
+  await expect(a.getByText(`Waiting for ${black}.`)).toBeVisible()
+  await expect(b.locator('.plate.strip.top .pstatus')).toHaveText('Ready')
+  await b.getByRole('radio', { name: '3 | 2' }).click()
+  await expect(a.getByRole('alert')).toHaveText('The game has changed. Press “I’m ready” again if you still want to play.')
+  await expect(b.locator('.plate.strip.top .pstatus')).toHaveCount(0)
+  await a.getByRole('button', { name: 'I’m ready' }).click()
+  await a.getByRole('button', { name: 'Not ready after all' }).click()
+  await b.getByRole('button', { name: 'I’m ready' }).click()
+  await expect(b.getByText(`Waiting for ${white}.`)).toBeVisible()
+  await a.getByRole('button', { name: 'I’m ready' }).click()
   await expect(a.getByText('1v1 · rated', { exact: false })).toBeVisible()
 
   // Fool's mate: Black wins.
@@ -242,4 +294,66 @@ test('ratings: a rated 1v1 between two accounts moves both ratings and fills the
   await expect(rows).toHaveCount(2)
   await expect(rows.nth(0)).toContainText(`1${black}1220?1`)
   await expect(rows.nth(1)).toContainText(`2${white}1180?1`)
+})
+
+/** Two signed-in players at the two sides of a new rated 1v1. */
+async function ratedPair(browser: Browser) {
+  const names = [uniqueName('ira'), uniqueName('jan')]
+  const [a, b] = [await newContextPage(browser), await newContextPage(browser)]
+  for (const [i, p] of [a, b].entries()) {
+    await p.goto('/')
+    await signUp(p, names[i])
+  }
+  await a.getByRole('radio', { name: /^1v1/ }).click()
+  await a.getByRole('button', { name: 'Create a game' }).click()
+  await a.waitForURL(/\/g\/[A-Z2-9]{6}$/)
+  await a.getByRole('button', { name: 'White Sit here' }).click()
+  await a.getByRole('radio', { name: 'Rated', exact: true }).click()
+  await b.goto(a.url())
+  await b.getByRole('button', { name: 'Black Sit here' }).click()
+  await expect(b.getByText('You’re Black.')).toBeVisible()
+  return { a, b, names }
+}
+
+test('ratings: a player who has left can’t be started into a rated game', async ({ browser }) => {
+  const { a, b, names: [, black] } = await ratedPair(browser)
+  // Ready, then gone: that no longer counts.
+  await b.getByRole('button', { name: 'I’m ready' }).click()
+  await expect(a.locator('.plate.strip.top .pstatus')).toHaveText('Ready')
+  const url = b.url()
+  await b.goto('/')
+  await expect(a.locator('.plate.strip.top .pstatus')).toHaveText('Offline')
+  await a.getByRole('button', { name: 'I’m ready' }).click()
+  await expect(a.getByText(`Waiting for ${black}.`)).toBeVisible()
+  await expect(a.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
+  // Back, and ready again: now it starts.
+  await b.goto(url)
+  await b.getByRole('button', { name: 'I’m ready' }).click()
+  await expect(a.getByRole('heading', { name: 'Your move' })).toBeVisible()
+})
+
+test('ratings: a rated game that ends while the database is down still counts, rematch or not', async ({ browser }) => {
+  const { a, b, names: [white, black] } = await ratedPair(browser)
+  const sql = (command: string) => execFileSync('npx', ['wrangler', 'd1', 'execute', 'crossboard', '--local', '--persist-to', DATABASE, '--command', command], { stdio: 'pipe' })
+  // Down for this game only, as the other tests share the database.
+  const trigger = `down_${white}`
+  sql(`CREATE TRIGGER ${trigger} BEFORE INSERT ON games WHEN instr(NEW.players, '${white}') > 0 BEGIN SELECT RAISE(ABORT, 'down'); END`)
+
+  await a.getByRole('button', { name: 'I’m ready' }).click()
+  await b.getByRole('button', { name: 'I’m ready' }).click()
+  await b.getByRole('button', { name: 'Resign…' }).click()
+  await b.getByRole('button', { name: 'Yes, resign' }).click()
+  await expect(a.getByRole('heading', { name: 'You win!' })).toBeVisible()
+  await expect(a.getByText('This game isn’t saved yet', { exact: false })).toBeVisible()
+  await expect(a.getByRole('list', { name: 'Rating changes' })).toHaveCount(0)
+
+  // On to the next game before it's saved.
+  await a.getByRole('button', { name: 'Back to the lobby for a rematch' }).click()
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1200?')
+  sql(`DROP TRIGGER ${trigger}`)
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1220?', { timeout: 45_000 })
+  await expect(a.locator('.plate.strip.top .prating')).toHaveText('1180?')
+  await a.goto(`/u/${black}`)
+  await expect(a.locator('.stats')).toContainText('Won, drawn, lost0 / 0 / 1')
+  await expect(a.locator('.game-list li')).toHaveCount(1)
 })

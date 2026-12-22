@@ -147,3 +147,35 @@ test('4D has no checkers: picking checkers moves the room to 1v1', async ({ brow
   await expect(page.getByRole('radio', { name: /^1v1/ })).toBeChecked()
   other.ws.close()
 })
+
+test('4D: on a phone, a swipe up on the home page’s board scrolls past it, and one to the side turns it', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 664 }, isMobile: true, hasTouch: true })
+  const page = await context.newPage()
+  await page.goto('/')
+  await page.getByRole('radio', { name: /^4D/ }).click()
+  const board = page.locator('.hero-board svg')
+  await board.scrollIntoViewIfNeeded()
+  // The page below changes with the mode, which moves everything a little.
+  const place = () => page.evaluate(() => `${scrollY} of ${document.documentElement.scrollHeight}`)
+  for (let [before, now] = ['', await place()]; now !== before; [before, now] = [now, await place()]) await page.waitForTimeout(300)
+  const box = (await board.boundingBox())!
+  const swipe = async (xDistance: number, yDistance: number) => {
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Input.synthesizeScrollGesture', {
+      x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), xDistance, yDistance, gestureSourceType: 'touch', speed: 900,
+    })
+  }
+  const outline = () => board.locator('polygon[data-s="0"]').getAttribute('points')
+  const at = await page.evaluate(() => scrollY)
+  const shape = await outline()
+
+  await swipe(-120, 0)
+  await expect.poll(outline).not.toBe(shape)
+  expect(await page.evaluate(() => scrollY)).toBe(at)
+  const turned = await outline()
+  await swipe(0, -120)
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(at + 60)
+  // Scrolling leaves it as it was.
+  expect(await outline()).toBe(turned)
+  await context.close()
+})

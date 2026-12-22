@@ -1,14 +1,16 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
+import { Crash } from './Crash.tsx'
 import { Home } from './Home.tsx'
 import { Room } from './Room.tsx'
+import { lazyPage } from './update.ts'
 
 // These pages load only when opened: analysis brings the engines with it.
-const Analysis = lazy(() => import('./Analysis.tsx'))
-const Local = lazy(() => import('./Local.tsx'))
-const ChessClock = lazy(() => import('./ChessClock.tsx'))
-const Profile = lazy(() => import('./Profile.tsx'))
-const SavedGame = lazy(() => import('./SavedGame.tsx'))
-const Leaderboard = lazy(() => import('./Leaderboard.tsx'))
+const Analysis = lazyPage(() => import('./Analysis.tsx'))
+const Local = lazyPage(() => import('./Local.tsx'))
+const ChessClock = lazyPage(() => import('./ChessClock.tsx'))
+const Profile = lazyPage(() => import('./Profile.tsx'))
+const SavedGame = lazyPage(() => import('./SavedGame.tsx'))
+const Leaderboard = lazyPage(() => import('./Leaderboard.tsx'))
 
 const PAGES: [RegExp, React.LazyExoticComponent<() => React.JSX.Element>, string][] = [
   [/^\/analysis\/?$/, Analysis, 'Opening the analysis…'],
@@ -24,11 +26,25 @@ export function App() {
     addEventListener('popstate', update)
     return () => removeEventListener('popstate', update)
   }, [])
+  return <Crash key={path}><Route path={path} /></Crash>
+}
+
+/** The name in a profile's address. A garbled one stays as it is: no player has it, and the page says so. */
+function nameIn(part: string): string {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return part
+  }
+}
+
+/** The page an address leads to. */
+function Route({ path }: { path: string }) {
   const room = /^\/g\/([A-Za-z0-9]{6})\/?$/.exec(path)
   if (room) return <Room key={room[1]} code={room[1].toUpperCase()} />
   const user = /^\/u\/([^/]+)\/?$/.exec(path)
   if (user) {
-    const name = decodeURIComponent(user[1])
+    const name = nameIn(user[1])
     return <Lazy wait="Opening the profile…"><Profile key={name} name={name} /></Lazy>
   }
   const saved = /^\/game\/([a-z0-9]{12})\/?$/.exec(path)

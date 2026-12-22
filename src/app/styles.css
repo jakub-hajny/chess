@@ -39,7 +39,6 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 p { margin: 0; }
 a { color: var(--accent); }
 .muted { color: var(--muted); font-size: 14px; }
-.warn { color: var(--yellow); font-size: 14px; }
 .error { color: #ff9a8f; font-size: 14px; margin-top: 8px; }
 
 /* Controls */
@@ -155,6 +154,8 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .board-wrap { position: relative; width: var(--side); aspect-ratio: 1; container-type: inline-size; }
 .board-wrap.d3, .hero-board.d3 { aspect-ratio: var(--ar); }
 .board3d { touch-action: none; cursor: grab; }
+/* On the home page it's one thing among others: a swipe up or down scrolls past it, one to the side turns it. */
+.hero-board .board3d { touch-action: pan-y; }
 .board3d:active { cursor: grabbing; }
 .view-bar { width: var(--side); display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
 .view-hint { font-size: 14px; }

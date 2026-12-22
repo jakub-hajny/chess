@@ -11,11 +11,11 @@ import {
   ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type LeaderboardEntry, type Level, type Me, type Profile, type SavedGame,
   type SavedPlayer,
 } from '../src/protocol.ts'
+import { hex, sha256 } from './hash.ts'
 import type { Env } from './index.ts'
+import { NEW_ACCOUNTS, PASSWORDS, SIGN_INS, count, forget, minutes, waitFor } from './limits.ts'
 
 const SESSION_MS = 180 * 24 * 3600_000
-const MAX_FAILS = 10
-const LOCK_MS = 15 * 60_000
 const PAGE = 30
 const MAX_BODY = 4096
 const HISTORY = 200
@@ -28,15 +28,10 @@ export interface User {
 
 // --- small helpers ---
 
-const hex = (b: ArrayBuffer | Uint8Array) => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('')
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
 
 function base64url(b: Uint8Array): string {
   return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-async function sha256(...parts: string[]): Promise<string> {
-  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join(''))))
 }
 
 /** Compares two hashes without giving away, by timing, how much of them matched. */
@@ -122,37 +117,26 @@ interface UserRow {
   created: number
 }
 
-const minutes = (ms: number) => {
-  const m = Math.ceil(ms / 60_000)
-  return `${m} minute${m === 1 ? '' : 's'}`
-}
-
 /**
- * Checks a password for a name, counting wrong ones: after ten in a row the
- * name is locked for 15 minutes. Gives the account, or throws.
+ * Checks a password for a name. Gives the account, or throws. Ten wrong ones
+ * within 15 minutes lock the visitor who sent them out of that name for the
+ * rest of that time, and nobody else: otherwise anyone could lock the owner
+ * out. Each try counts before it's checked, so sending many at once doesn't
+ * get round the limit; a right one clears the count.
  */
-async function checkPassword(env: Env, name: string, key: string, wrong = new ApiError(401, 'Wrong name or password.')): Promise<UserRow> {
+async function checkPassword(env: Env, req: Request, name: string, key: string, wrong = new ApiError(401, 'Wrong name or password.')): Promise<UserRow> {
   const nameKey = name.toLowerCase()
-  const now = Date.now()
-  const lock = await env.DB.prepare('SELECT fails, locked_until FROM login_fails WHERE name_key = ?')
-    .bind(nameKey).first<{ fails: number; locked_until: number }>()
-  if (lock && lock.locked_until > now) {
-    throw new ApiError(429, `Too many wrong passwords. Try again in ${minutes(lock.locked_until - now)}.`)
-  }
   const user = await env.DB.prepare('SELECT * FROM users WHERE name_key = ?').bind(nameKey).first<UserRow>()
-  if (user && sameHash(await sha256(user.pass_salt, key), user.pass_hash)) {
-    if (lock) await env.DB.prepare('DELETE FROM login_fails WHERE name_key = ?').bind(nameKey).run()
+  if (!user) throw wrong
+  const what = `password:${nameKey}`
+  const { n, left } = await count(env, req, what, PASSWORDS)
+  const locked = () => new ApiError(429, `Too many wrong passwords. Try again in ${minutes(left)}.`)
+  if (n === null) throw locked()
+  if (sameHash(await sha256(user.pass_salt, key), user.pass_hash)) {
+    await forget(env, req, what)
     return user
   }
-  if (!user) throw wrong
-  const fails = (lock?.fails ?? 0) + 1
-  const locked = fails >= MAX_FAILS
-  await env.DB.prepare(
-    `INSERT INTO login_fails (name_key, fails, locked_until) VALUES (?1, ?2, ?3)
-     ON CONFLICT (name_key) DO UPDATE SET fails = ?2, locked_until = ?3`,
-  ).bind(nameKey, locked ? 0 : fails, locked ? now + LOCK_MS : 0).run()
-  if (locked) throw new ApiError(429, `Too many wrong passwords. Try again in ${minutes(LOCK_MS)}.`)
-  throw wrong
+  throw n === PASSWORDS.max ? locked() : wrong
 }
 
 const notYours = () => new ApiError(403, 'That isn’t your current password.')
@@ -185,15 +169,28 @@ export async function ratingOf(env: Env, userId: string): Promise<Rated | null> 
   return row && { rating: row.rating, games: row.rated_games }
 }
 
+/** A finished game as it goes into the database. Its id is given to it once, so saving it twice can't count it twice. */
+export interface FinishedGame {
+  id: string
+  game: GameState
+  ended: number
+  seats: (SeatRecord | null)[]
+  rated: boolean
+}
+
 /**
  * Saves a finished game with at least one signed-in player, and lists it on
  * their profiles. A rated game also moves every player's rating, in the same
- * batch, so the game and the ratings are saved together or not at all. Gives
- * the game's id, and for a rated game each player's rating before and after.
+ * batch, so the game and the ratings are saved together or not at all. Gives,
+ * for a rated game, each player's rating before and after.
  */
-export async function saveGame(env: Env, g: GameState, seats: (SeatRecord | null)[], rated: boolean): Promise<{ id: string; ratings: [number, number][] | null }> {
-  const id = newId()
-  const ended = Date.now()
+export async function saveGame(env: Env, { id, game: g, ended, seats, rated }: FinishedGame): Promise<[number, number][] | null> {
+  // Already there: an earlier try worked, and only its answer was lost.
+  const before = await env.DB.prepare('SELECT players FROM games WHERE id = ?').bind(id).first<{ players: string }>()
+  if (before) {
+    const rows = JSON.parse(before.players) as PlayerRow[]
+    return rated && rows.every(p => p.rating) ? rows.map(p => p.rating!) : null
+  }
   const colors = colorsOf(g.mode)
   const users = colors.map(c => seats[c]?.user)
   let ratings: [number, number][] | null = null
@@ -224,7 +221,7 @@ export async function saveGame(env: Env, g: GameState, seats: (SeatRecord | null
        wins = wins + ?3, draws = draws + ?4, losses = losses + ?5 WHERE id = ?6`,
     ).bind(after - before, RATING_FLOOR, +winners.includes(c as Color), +!winners.length, +(!!winners.length && !winners.includes(c as Color)), users[c])),
   ])
-  return { id, ratings }
+  return ratings
 }
 
 /** Players as shown: an account deleted since then shows as "Deleted player". */
@@ -298,6 +295,8 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       const b = await body(req)
       const name = nameOf(b.name)
       const { salt, hash } = await passwordColumns(keyOf(b.key))
+      const wait = await waitFor(env, req, 'account', NEW_ACCOUNTS)
+      if (wait) throw new ApiError(429, `Too many new accounts from your network. Try again in ${minutes(wait)}.`)
       const id = newId(16)
       const created = Date.now()
       const { token, stmt } = await newSession(env, id)
@@ -316,7 +315,9 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
 
     if (route === 'POST /auth/login') {
       const b = await body(req)
-      const user = await checkPassword(env, nameOf(b.name), keyOf(b.key))
+      const wait = await waitFor(env, req, 'sign-in', SIGN_INS)
+      if (wait) throw new ApiError(429, `Too many sign-ins from your network. Try again in ${minutes(wait)}.`)
+      const user = await checkPassword(env, req, nameOf(b.name), keyOf(b.key))
       const { token, stmt } = await newSession(env, user.id)
       await stmt.run()
       return json({ token, me: { name: user.name, created: user.created } satisfies Me })
@@ -338,7 +339,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       const user = await signedIn(req, env)
       const b = await body(req)
       const next = keyOf(b.newKey)
-      await checkPassword(env, user.name, keyOf(b.key), notYours())
+      await checkPassword(env, req, user.name, keyOf(b.key), notYours())
       const { salt, hash } = await passwordColumns(next)
       const token = bearer(req)!
       // Other devices are signed out: whoever knew the old password is out too.
@@ -351,7 +352,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
 
     if (route === 'DELETE /me') {
       const user = await signedIn(req, env)
-      await checkPassword(env, user.name, keyOf((await body(req)).key), notYours())
+      await checkPassword(env, req, user.name, keyOf((await body(req)).key), notYours())
       // Their games stay, for the other players, showing "Deleted player".
       await env.DB.batch([
         env.DB.prepare('DELETE FROM game_players WHERE user_id = ?').bind(user.id),

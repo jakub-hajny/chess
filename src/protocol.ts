@@ -22,6 +22,8 @@ export interface SeatView {
   online: boolean
   /** When the player's last connection dropped (server time), if they're offline. */
   awaySince: number | null
+  /** In a rated game's lobby: they've said they're ready to start. */
+  ready?: boolean
 }
 
 export interface RoomView {
@@ -46,6 +48,8 @@ export interface RoomView {
   botRunner: Color | null
   /** Once a game with a signed-in player ends: where it's saved, at /game/ID. */
   saved: string | null
+  /** The finished game couldn't be saved yet: the server keeps it, and keeps trying. */
+  unsaved?: boolean
   /** The game changes the players' ratings. Only signed-in players can sit, and no bots. */
   rated: boolean
   /** Once a rated game ends: each player's rating before and after it, by color. */
@@ -64,7 +68,8 @@ export type ClientMsg =
   | { t: 'unbot'; seat: Color }
   // `as`: the bot runner plays for a bot's seat.
   | { t: 'spawn'; piece: Promo; to: number; as?: Color }
-  | { t: 'start' }
+  /** Starts the game. A rated one needs everyone: this says you're ready (or, with `on: false`, not after all), and it starts once all are. */
+  | { t: 'start'; on?: boolean }
   /** Checkers moves give the whole path: the piece's square, then every square it lands on. */
   | { t: 'move'; from: number; to: number; promo?: Promo; as?: Color; path?: number[] }
   | { t: 'resign' }
@@ -79,6 +84,14 @@ export type ServerMsg =
   | { t: 'state'; room: RoomView }
   | { t: 'you'; seat: Color | null; token: string | null }
   | { t: 'error'; msg: string }
+
+/**
+ * A page sends PING every few seconds and gets PONG back, so each side can
+ * tell when a connection has died without closing. Cloudflare answers it
+ * without waking the room.
+ */
+export const PING = 'ping'
+export const PONG = 'pong'
 
 /** How long a player must be offline on their own turn before the others can remove them. */
 export const AWAY_LIMIT_MS = 60_000

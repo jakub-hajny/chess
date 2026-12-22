@@ -3,20 +3,19 @@
 // checks a bot's move like anyone else's.
 import { Brain } from '../ai/brain.ts'
 import type { Color } from '../engine/index.ts'
-import type { RoomView } from '../protocol.ts'
-import { send, useRoom } from './net.ts'
+import { play, send, turnKey, useRoom } from './net.ts'
+import { reloadIfUpdated } from './update.ts'
 
 /** Bots take at least this long over a move, so their moves don't flash past. */
 const MIN_MOVE_MS = 600
+/** A bot that couldn't choose a move tries again after this long. */
+const RETRY_MS = 3000
 
 let brain: Brain | null = null
 /** The turn being thought about, so each is thought about once. */
 let thinking: string | null = null
 /** Agreement questions already answered, so each is answered once. */
 const answered = new Set<string>()
-
-/** One turn of one game: `since` moves on with every move, and a new game starts it afresh. */
-const turnKey = (room: RoomView) => `${room.code}:${room.game!.since}:${room.game!.history.length}:${room.game!.turn}`
 
 /** True while this page still runs the bots and the game is where it was. */
 function stillOn(key: string): boolean {
@@ -28,7 +27,11 @@ function stillOn(key: string): boolean {
 export function runBots() {
   const { room, seat, skew } = useRoom.getState()
   const g = room?.phase === 'playing' ? room.game : null
-  if (!room || !g || g.result || seat === null || room.botRunner !== seat) return
+  if (!room || !g || g.result || seat === null || room.botRunner !== seat) {
+    // Another page may run them now. Should they come back here in the same turn, it's thought about afresh.
+    thinking = null
+    return
+  }
   brain ??= new Brain()
 
   const level = room.seats[g.turn]?.bot
@@ -43,12 +46,19 @@ export function runBots() {
         const wait = MIN_MOVE_MS - (Date.now() - started)
         if (wait > 0) await new Promise(r => setTimeout(r, wait))
         if (!stillOn(key)) return
-        if (action.kind === 'move') send({ t: 'move', from: action.from, to: action.to, ...(action.promo ? { promo: action.promo } : {}), as: color })
-        else send({ t: 'spawn', piece: action.piece, to: action.to, as: color })
+        if (action.kind === 'move') play({ t: 'move', from: action.from, to: action.to, ...(action.promo ? { promo: action.promo } : {}), as: color })
+        else play({ t: 'spawn', piece: action.piece, to: action.to, as: color })
       })
-      .catch(e => {
+      .catch(async e => {
+        if (thinking !== key) return
         console.warn('A bot could not choose a move.', e)
-        if (thinking === key) thinking = null
+        // The site may have been updated since this page was opened, and the bot's script gone with the old version.
+        if (await reloadIfUpdated()) return
+        setTimeout(() => {
+          if (thinking !== key) return
+          thinking = null
+          runBots()
+        }, RETRY_MS)
       })
   }
 
@@ -66,6 +76,12 @@ export function runBots() {
       }, () => {})
     }
   }
+}
+
+/** On a new connection: an answer sent just before the last one died may never have arrived, so it's given again. */
+export function answerAgain() {
+  answered.clear()
+  runBots()
 }
 
 /** Stop thinking and free the workers, when leaving a room. */

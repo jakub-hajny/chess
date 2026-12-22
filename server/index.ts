@@ -1,6 +1,7 @@
 import { isMode } from '../src/engine/index.ts'
 import { CODE_RE, isVariant } from '../src/protocol.ts'
 import { accounts } from './accounts.ts'
+import { NEW_ROOMS, minutes, waitFor } from './limits.ts'
 import type { GameRoom } from './room.ts'
 
 export { GameRoom } from './room.ts'
@@ -11,6 +12,8 @@ export interface Env {
   DB: D1Database
   /** Comma-separated sites allowed to open games, e.g. https://chess.jakubhajny.cz */
   ALLOWED_ORIGINS: string
+  /** How long a page may be silent before it counts as gone (ms), if not the usual: the browser tests can't wait that long. */
+  SILENT_MS?: string
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -50,6 +53,8 @@ export default {
       const body = (await req.json().catch(() => ({}))) as { mode?: unknown; variant?: unknown }
       const mode = isMode(body.mode) ? body.mode : 'ffa'
       const variant = isVariant(body.variant) ? body.variant : 'chess'
+      const wait = await waitFor(env, req, 'room', NEW_ROOMS)
+      if (wait) return withCors(new Response(`You’ve made a lot of games just now. Try again in ${minutes(wait)}.`, { status: 429 }), origin)
       for (let i = 0; i < 5; i++) {
         const code = newCode()
         if (await env.ROOMS.get(env.ROOMS.idFromName(code)).init(code, mode, variant)) {

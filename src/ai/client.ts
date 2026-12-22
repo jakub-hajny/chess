@@ -18,6 +18,8 @@ export class SearchWorker {
         if (e.data.err) c.reject(new Error(e.data.err))
         else c.resolve(e.data.ok)
       }
+      // Its script didn't load. The next call starts another.
+      this.worker.onerror = () => this.stop('The search could not start.')
     }
     const id = ++this.seq
     return new Promise<T>((resolve, reject) => {
@@ -27,9 +29,14 @@ export class SearchWorker {
   }
 
   dispose() {
+    this.stop('stopped')
+  }
+
+  private stop(why: string) {
     this.worker?.terminate()
     this.worker = null
-    for (const c of this.calls.values()) c.reject(new Error('stopped'))
+    const calls = [...this.calls.values()]
     this.calls.clear()
+    for (const c of calls) c.reject(new Error(why))
   }
 }

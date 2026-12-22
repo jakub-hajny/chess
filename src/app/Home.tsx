@@ -7,7 +7,7 @@ import { Board } from './Board.tsx'
 import { Board3D } from './Board3D.tsx'
 import { ASPECT } from './view3d.ts'
 import { navigate } from './nav.ts'
-import { createRoom, setName, useRoom } from './net.ts'
+import { TooMany, createRoom, setName, useRoom } from './net.ts'
 import { Rules } from './Rules.tsx'
 
 const MODE_CARDS: [Mode, string, string][] = [
@@ -82,8 +82,8 @@ export function Home() {
     setError(null)
     try {
       navigate(`/g/${await createRoom(mode, variant)}`)
-    } catch {
-      setError('Could not reach the game server. Try again in a moment.')
+    } catch (e) {
+      setError(e instanceof TooMany ? e.message : 'Could not reach the game server. Try again in a moment.')
       setBusy(false)
     }
   }

@@ -36,25 +36,28 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every flat board
 
 A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
 
+A connection can die without closing, as a phone's does when it loses its signal. So the page sends a small ping every 4 seconds, which Cloudflare answers without waking the game. After 4 seconds without an answer, the page connects again, and sends its last move again if that didn't get through. The server counts a page as gone after 90 seconds without a ping; a tab in the background sends one only about once a minute.
+
 ### Accounts
 
 Anyone can play as a guest. With an account (a name and a password, no email), you play under your account name and your finished games are kept on your profile at `/u/NAME`, each at its own lasting link `/game/ID` with the analysis.
 
 - **Database:** Cloudflare D1, bound as `DB`. The tables are in `migrations/`. The account endpoints are in `server/accounts.ts`.
 - **Passwords never reach the server.** The page stretches the password with PBKDF2 (300,000 rounds of SHA-256, salted with the site and the account name) and sends only the result. The server stores SHA-256 of that result with a random salt per account. This keeps password hashing slow for anyone with a copy of the database, while the server stays within the free plan's CPU allowance.
-- **Rules:** names are 3 to 20 letters, digits, `_` or `-`, unique whatever their case, and can't be changed (the password stretching depends on them). Passwords are at least 8 characters. Ten wrong passwords in a row lock the name for 15 minutes. There's no password reset, as there's no email.
+- **Rules:** names are 3 to 20 letters, digits, `_` or `-`, unique whatever their case, and can't be changed (the password stretching depends on them). Passwords are at least 8 characters. Ten wrong passwords for a name within 15 minutes lock out whoever sent them for the rest of that time, and nobody else. There's no password reset, as there's no email.
 - **Sessions** last 180 days. The page keeps the token in localStorage and sends it as an `Authorization` header, and to rooms when joining. Changing the password signs out every other device. Deleting an account keeps its games for the other players, showing "Deleted player".
 - One account sits in one seat per room; signing in on another device takes you back to your seat.
+- **Limits:** one visitor can make 30 games in 10 minutes and 40 accounts in an hour, and sign in 60 times in 15 minutes. A visitor is a network address (the first half of it for IPv6), so a whole school may count as one. The numbers are in `server/limits.ts`; the counts are in the database, under a hash of the address, and are deleted soon after their time is up.
 
 ### Ratings
 
-One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit. The rules are in `src/engine/rating.ts`.
+One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again. The rules are in `src/engine/rating.ts`.
 
 - Everyone starts at 1200. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
 - **1v1:** ordinary Elo.
 - **2v2:** each side plays as the average of its two ratings, and both players move as their side did.
 - **Free-for-all and 3 players:** players are placed by the result (winners first, then by score, then by who stayed in longest), and every pair counts as a game between them. A player's change is K ÷ (players − 1) × the sum of (result − expected), so a four-player game moves a rating about as much as one 1v1 game.
-- When a rated game ends, the room saves the game and every player's new rating in one database batch. Profiles show the rating, the highest so far, won, drawn and lost, and a graph of the last 200 rated games. The top 100 are at `/leaderboard`.
+- When a rated game ends, the room saves the game and every player's new rating in one database batch. If the database is down, the room keeps the finished game and tries again, after 5 seconds and then less and less often, even once the players have gone on to a rematch. Profiles show the rating, the highest so far, won, drawn and lost, and a graph of the last 200 rated games. The top 100 are at `/leaderboard`.
 
 ## Develop
 
@@ -78,11 +81,13 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode and try out accounts, with a database of their own in `.wrangler/e2e`. It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, lose their connection and try out accounts, with a database of their own in `.wrangler/e2e`. It needs Google Chrome installed.
 
 ## Deploy
 
 You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/` or `src/engine/` changes, and `npm run db:migrate` first whenever `migrations/` gains a file.
+
+A new version of the page replaces the files of the one before. A page left open since then reloads itself when it needs a part it hadn't loaded yet (`src/app/update.ts`).
 
 ### 1. GitHub
 

@@ -5,10 +5,10 @@ import {
   hasCheckers, ratable, scored, spawnPiece,
 } from '../src/engine/index.ts'
 import {
-  AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, type RoomView, type ServerMsg,
+  AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, PING, PONG, type RoomView, type ServerMsg,
   isClock, isLevel, isSpawnCosts, isVariant,
 } from '../src/protocol.ts'
-import { type User, ratingOf, saveGame, userOf } from './accounts.ts'
+import { type FinishedGame, type User, newId, ratingOf, saveGame, userOf } from './accounts.ts'
 import type { Env } from './index.ts'
 
 interface Seat {
@@ -24,6 +24,15 @@ interface Seat {
   /** A signed-in player's rating, and their rated games so far. */
   rating?: number
   games?: number
+  /** In a rated game's lobby: ready to start, as things are set now. */
+  ready?: true
+}
+
+/** A finished game on its way to the database, kept with the room until it's there. */
+interface Unsaved extends FinishedGame {
+  /** How many times saving it has failed, and when to try again. */
+  tries: number
+  next: number
 }
 
 interface Room {
@@ -38,8 +47,11 @@ interface Room {
   game: GameState | null
   turnSince: number | null
   touched: number
-  /** The finished game's id once it's saved to the players' profiles. */
+  /** The finished game's id: from when it's first due to be saved to the players' profiles, and once it has been. */
+  filed: string | null
   saved: string | null
+  /** Finished games still to be saved. Usually none: they wait here only while the database is down. */
+  unsaved: Unsaved[]
   /** Games here change the players' ratings: only signed-in players sit, and no bots. */
   rated: boolean
   /** Once a rated game is saved: each player's rating before and after it. */
@@ -54,6 +66,13 @@ interface Tag {
 
 const IDLE_MS = 7 * 24 * 3600 * 1000
 const MAX_MSG = 2048
+/** A page answers for itself every few seconds, or once a minute in a background tab. Silent for longer than this, it's gone. */
+const SILENT_MS = 90_000
+/** The longest between two looks at whether everyone is still there. */
+const LOOK_MAX_MS = 10 * 60_000
+/** A game that couldn't be saved is tried again after this long, then twice as long each time, up to the most. */
+const RETRY_MS = 5000
+const RETRY_MAX_MS = 3600_000
 
 /** A seat that exists in this mode: 4 for the cross board, 2 for 1v1, 3 for the six-sided board. */
 const isSeat = (mode: Mode, v: unknown): v is Color => Number.isInteger(v) && (v as number) >= 0 && (v as number) < colorsOf(mode).length
@@ -61,12 +80,16 @@ const isSquareIndex = (mode: Mode, v: unknown): v is number => Number.isInteger(
 
 class Refused extends Error {}
 
+/** Changes to a lobby that make it a different game from the one players said they were ready for. */
+const CHANGES = new Set<ClientMsg['t']>(['sit', 'stand', 'mode', 'clock', 'costs', 'remove', 'rated', 'variant'])
+
 /** One game room: its seats, its game, and everyone connected to it. */
 export class GameRoom extends DurableObject<Env> {
   room: Room | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG))
     ctx.blockConcurrencyWhile(async () => {
       const room = (await ctx.storage.get<Room>('room')) ?? null
       // Rooms saved before clocks existed.
@@ -76,6 +99,7 @@ export class GameRoom extends DurableObject<Env> {
       if (room && room.saved === undefined) room.saved = null
       if (room && room.rated === undefined) Object.assign(room, { rated: false, ratings: null })
       if (room && room.variant === undefined) room.variant = 'chess'
+      if (room && room.unsaved === undefined) Object.assign(room, { filed: room.saved, unsaved: [] })
       if (room?.game && room.game.since === undefined) {
         Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
       }
@@ -89,7 +113,7 @@ export class GameRoom extends DurableObject<Env> {
     this.room = {
       // 4D has no checkers.
       code, variant: hasCheckers(mode) ? variant : 'chess', mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby', seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
-      saved: null, rated: false, ratings: null,
+      filed: null, saved: null, unsaved: [], rated: false, ratings: null,
     }
     await this.save()
     return true
@@ -116,11 +140,7 @@ export class GameRoom extends DurableObject<Env> {
       return
     }
     // A clock that ran out while no one was looking counts before anything else.
-    if (this.flagIfDue()) {
-      await this.record()
-      await this.save()
-      this.broadcast()
-    }
+    if (this.flagIfDue()) await this.changed()
     try {
       await this.handle(ws, msg)
     } catch (e) {
@@ -143,20 +163,26 @@ export class GameRoom extends DurableObject<Env> {
     await this.dropped(ws)
   }
 
-  /** Wakes the room when a player's time runs out, and to clear it away after a week idle. */
+  /**
+   * Wakes the room when a player's time runs out, to see that everyone is
+   * still there, to try again to save a game, and to clear it all away after a
+   * week idle.
+   */
   async alarm() {
     if (!this.room) return
-    if (this.flagIfDue()) {
-      this.botsOnly()
-      await this.record()
-      await this.save()
-      this.broadcast()
+    const flagged = this.flagIfDue()
+    const gone = this.dropSilent()
+    if (flagged || gone) {
+      await this.changed()
       return
     }
+    const tried = await this.flush()
     if (Date.now() - this.room.touched < IDLE_MS) {
-      await this.schedule()
+      if (tried) this.broadcast()
+      else await this.schedule()
       return
     }
+    if (this.room.unsaved.length) console.error('Giving up on games that could never be saved', this.room.unsaved.map(u => u.id))
     for (const ws of this.ctx.getWebSockets()) ws.close(4000, 'Room expired')
     await this.ctx.storage.deleteAll()
     this.room = null
@@ -174,30 +200,64 @@ export class GameRoom extends DurableObject<Env> {
     this.send(ws, { t: 'you', seat, token })
   }
 
-  /** Saves a finished game that a signed-in player played in, once. */
-  private saving = false
-  private async record() {
+  /** After any change: keeps the room and tells everyone, then saves a game that has just finished. */
+  private async changed() {
+    this.botsOnly()
+    this.file()
+    await this.save()
+    this.broadcast()
+    if (await this.flush()) this.broadcast()
+  }
+
+  /**
+   * Puts a finished game that a signed-in player played in down to be saved,
+   * once. It's kept with the room first, so neither a database that's down nor
+   * a rematch can lose it.
+   */
+  private file() {
     const r = this.room!
-    if (r.phase !== 'playing' || !r.game?.result || r.saved !== null || this.saving) return
+    if (r.phase !== 'playing' || !r.game?.result || r.filed !== null) return
     // Checkers games aren't kept: they're unrated, and the analysis is for chess.
     if (isCheckers(r.game)) return
     if (!r.seats.some(s => s?.user)) return
-    this.saving = true
+    const seats = r.seats.slice(0, colorsOf(r.game.mode).length)
+    r.filed = newId()
+    r.unsaved.push({
+      id: r.filed, game: r.game, ended: Date.now(), rated: r.rated && seats.every(s => s?.user && !s.bot),
+      seats: seats.map(s => s && { name: s.name, ...(s.user ? { user: s.user } : {}), ...(s.bot ? { bot: s.bot } : {}) }),
+      tries: 0, next: 0,
+    })
+  }
+
+  /** Saves the finished games that are due. One that can't be saved is tried again later. True if there were any. */
+  private flushing = false
+  private async flush(): Promise<boolean> {
+    const r = this.room!
+    if (this.flushing) return false
+    this.flushing = true
+    let any = false
     try {
-      const n = colorsOf(r.game.mode).length
-      const rated = r.rated && r.seats.slice(0, n).every(s => s?.user && !s.bot)
-      const { id, ratings } = await saveGame(this.env, r.game, r.seats, rated)
-      r.saved = id
-      r.ratings = ratings
-      ratings?.forEach(([, after], c) => {
-        const s = r.seats[c]
-        if (s) Object.assign(s, { rating: after, games: (s.games ?? 0) + 1 })
-      })
-    } catch (e) {
-      console.error('Could not save the game', e)
+      for (let u; (u = r.unsaved.find(x => x.next <= Date.now())); ) {
+        any = true
+        try {
+          const ratings = await saveGame(this.env, u)
+          r.unsaved.splice(r.unsaved.indexOf(u), 1)
+          // The game may have made way for the lobby meanwhile; the players' ratings count either way.
+          if (r.filed === u.id) Object.assign(r, { saved: u.id, ratings })
+          for (const [c, [, after]] of (ratings ?? []).entries()) {
+            const s = r.seats.find(x => x?.user && x.user === u.seats[c]?.user)
+            if (s) Object.assign(s, { rating: after, games: (s.games ?? 0) + 1 })
+          }
+        } catch (e) {
+          u.next = Date.now() + Math.min(RETRY_MS * 2 ** u.tries++, RETRY_MAX_MS)
+          console.error(`Could not save game ${u.id}, try ${u.tries}`, e)
+        }
+        await this.save(false)
+      }
     } finally {
-      this.saving = false
+      this.flushing = false
     }
+    return any
   }
 
   private sockets(except?: WebSocket): WebSocket[] {
@@ -223,7 +283,10 @@ export class GameRoom extends DurableObject<Env> {
         if (!s) return null
         if (s.bot) return { name: s.name, bot: s.bot, online: runner !== null, awaySince: null }
         const rating = s.user && s.rating !== undefined ? { rating: s.rating, provisional: (s.games ?? 0) < PROVISIONAL_GAMES } : {}
-        return { name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true, ...rating } : {}) }
+        return {
+          name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true, ...rating } : {}),
+          ...(s.ready ? { ready: true } : {}),
+        }
       }),
       game: r.game,
       turnSince: r.turnSince,
@@ -231,6 +294,7 @@ export class GameRoom extends DurableObject<Env> {
       watchers: open.filter(ws => this.tag(ws).seat === null).length,
       botRunner: runner,
       saved: r.saved,
+      ...(r.unsaved.some(u => u.id === r.filed && u.tries > 0) ? { unsaved: true } : {}),
       rated: r.rated,
       ratings: r.ratings,
     }
@@ -282,17 +346,72 @@ export class GameRoom extends DurableObject<Env> {
     for (const ws of this.sockets(except)) this.send(ws, msg)
   }
 
-  private async save() {
+  /** Keeps the room as it is now. `touch` counts it as used, which puts off clearing it away. */
+  private async save(touch = true) {
     const r = this.room!
-    r.touched = Date.now()
+    if (touch) r.touched = Date.now()
     await this.ctx.storage.put('room', r)
     await this.schedule()
   }
 
+  /** Sets the room to wake for whatever comes first. */
   private async schedule() {
     const r = this.room!
-    const due = r.phase === 'playing' && r.game ? flagAt(r.game) : null
-    await this.ctx.storage.setAlarm(Math.min(r.touched + IDLE_MS, due ?? Infinity))
+    const now = Date.now()
+    const flag = r.phase === 'playing' && r.game ? flagAt(r.game) : null
+    // Everyone still there? Seen to once the one silent for longest would count as gone, or later the longer nothing
+    // has changed: a page left open overnight shouldn't keep waking the room.
+    const wait = Math.min(Math.max(this.silent, now - r.touched), LOOK_MAX_MS)
+    const look = Math.min(...this.sockets().map(ws => (this.heardAt(ws) ?? now) + wait))
+    // A game being saved right now is looked at again a little later, in case that doesn't work out.
+    const retries = r.unsaved.map(u => Math.max(u.next, now + RETRY_MS))
+    await this.ctx.storage.setAlarm(Math.min(r.touched + IDLE_MS, flag ?? Infinity, look, ...retries))
+  }
+
+  /** How long a page may be silent before it counts as gone (ms). */
+  private get silent(): number {
+    return Number(this.env.SILENT_MS) || SILENT_MS
+  }
+
+  /** When a page last gave a sign of life. Null until its first ping: one from before there were pings never does. */
+  private heardAt(ws: WebSocket): number | null {
+    return this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? null
+  }
+
+  /**
+   * Closes the connections that died without closing, as a phone's can when it
+   * loses its signal. True if there were any. A page that is there after all
+   * opens a new one.
+   */
+  private dropSilent(): boolean {
+    const r = this.room!
+    let any = false
+    for (const ws of this.sockets()) {
+      const heard = this.heardAt(ws)
+      if (heard === null || Date.now() - heard < this.silent) continue
+      any = true
+      const { seat } = this.tag(ws)
+      ws.close(4001, 'No sign of life')
+      if (seat !== null && r.seats[seat] && !this.online(seat, ws)) this.away(r.seats[seat], heard)
+    }
+    return any
+  }
+
+  /** A player's last connection has gone: offline since then, and no longer ready for a rated game. */
+  private away(s: Seat, since: number) {
+    s.awaySince ??= since
+    delete s.ready
+  }
+
+  /** The lobby has changed: no one is ready for the new set-up until they say so again. */
+  private unready(by: WebSocket) {
+    const { seats } = this.room!
+    if (!seats.some(s => s?.ready)) return
+    for (const ws of this.sockets(by)) {
+      const { seat } = this.tag(ws)
+      if (seat !== null && seats[seat]?.ready) this.send(ws, { t: 'error', msg: 'The game has changed. Press “I’m ready” again if you still want to play.' })
+    }
+    for (const s of seats) delete s?.ready
   }
 
   /** Puts out a player whose time has run out. True if that changed the game. */
@@ -310,7 +429,7 @@ export class GameRoom extends DurableObject<Env> {
     if (!r) return
     const { seat } = this.tag(ws)
     if (seat !== null && r.seats[seat] && !this.online(seat, ws)) {
-      r.seats[seat]!.awaySince = Date.now()
+      this.away(r.seats[seat], Date.now())
       await this.save()
     }
     this.broadcast(ws)
@@ -358,7 +477,11 @@ export class GameRoom extends DurableObject<Env> {
     const r = this.room!
     switch (msg.t) {
       case 'hello': {
-        const user = msg.session === undefined ? null : await userOf(this.env, msg.session)
+        // While the database is down, no one can be looked up, but the seat's own token still gets a player back to it.
+        const user = msg.session === undefined ? null : await userOf(this.env, msg.session).catch(e => {
+          console.error('Could not look up who is signed in', e)
+          return null
+        })
         ws.serializeAttachment({ seat: null, ...(user ? { user } : {}) } satisfies Tag)
         // Back to this browser's seat, or a signed-in player's seat from any device.
         let seat = typeof msg.token === 'string' ? r.seats.findIndex(s => s !== null && s.token === msg.token && !s.bot) : -1
@@ -450,13 +573,25 @@ export class GameRoom extends DurableObject<Env> {
       }
       case 'start': {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
-        this.seated(ws)
+        const me = r.seats[this.seated(ws)]!
+        if (msg.on === false) {
+          delete me.ready
+          break
+        }
         const n = colorsOf(r.mode).length
-        if (r.seats.slice(0, n).some(s => !s)) throw new Refused(`All ${n} seats must be taken.`)
-        if (r.seats.slice(0, n).every(s => s?.bot)) throw new Refused('At least one person must play.')
-        if (r.rated && r.seats.slice(0, n).some(s => !s?.user || s.bot)) throw new Refused('Everyone must be signed in for a rated game.')
+        const seats = r.seats.slice(0, n)
+        if (seats.some(s => !s)) throw new Refused(`All ${n} seats must be taken.`)
+        if (seats.every(s => s?.bot)) throw new Refused('At least one person must play.')
+        if (r.rated) {
+          if (seats.some(s => !s?.user || s.bot)) throw new Refused('Everyone must be signed in for a rated game.')
+          // It moves everyone's rating, so it takes everyone to start it.
+          me.ready = true
+          if (!seats.every(s => s?.ready)) break
+        }
+        for (const s of r.seats) delete s?.ready
         r.phase = 'playing'
         r.game = null
+        r.filed = null
         r.saved = null
         r.ratings = null
         this.setGame(r.variant === 'checkers' ? newCheckers(r.mode, r.clock, Date.now()) : newGame(r.mode, r.clock, Date.now(), r.spawn))
@@ -515,6 +650,7 @@ export class GameRoom extends DurableObject<Env> {
         r.phase = 'lobby'
         r.game = null
         r.turnSince = null
+        r.filed = null
         r.saved = null
         r.ratings = null
         break
@@ -550,9 +686,7 @@ export class GameRoom extends DurableObject<Env> {
       default:
         return
     }
-    this.botsOnly()
-    await this.record()
-    await this.save()
-    this.broadcast()
+    if (r.phase === 'lobby' && CHANGES.has(msg.t)) this.unready(ws)
+    await this.changed()
   }
 }

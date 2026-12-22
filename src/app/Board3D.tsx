@@ -189,9 +189,12 @@ export function Board3D({
   }
   const cancel = (e: React.PointerEvent) => {
     lift(e.pointerId)
-    if (press.current?.id !== e.pointerId) return
+    const p = press.current
+    if (p?.id !== e.pointerId) return
     press.current = null
     setDrag(null)
+    // The browser took the finger's movement for itself, to scroll the page: it wasn't meant to turn the board.
+    if (p.kind === 'turn') setCam(p.cam)
   }
 
   const zone = promoFor === null ? [] : G.cells.filter(s => G.pawn[promoFor]?.promotes[s])
