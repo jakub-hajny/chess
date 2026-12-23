@@ -1,6 +1,6 @@
 // The top 100 players by rating, at /leaderboard.
 import { useEffect, useState } from 'react'
-import { PROVISIONAL_GAMES } from '../engine/index.ts'
+import { PROVISIONAL_GAMES, START_RATING } from '../engine/index.ts'
 import type { LeaderboardEntry } from '../protocol.ts'
 import { loadLeaderboard } from './account.ts'
 import { navigate } from './nav.ts'
@@ -23,7 +23,7 @@ export default function Leaderboard() {
       <div className="narrow">
         <h1>Leaderboard</h1>
         <p className="muted">
-          One rating for every mode, from rated games between signed-in players. Everyone starts at 1200.
+          One rating for every mode, from rated games between signed-in players. Everyone starts at {START_RATING}.
           A question mark means a provisional rating: under {PROVISIONAL_GAMES} rated games.
         </p>
         {error && <p className="error" role="alert">{error}</p>}

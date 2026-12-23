@@ -53,7 +53,7 @@ Anyone can play as a guest. With an account (a name and a password, no email), y
 
 One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again. The rules are in `src/engine/rating.ts`.
 
-- Everyone starts at 1200. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
+- Everyone starts at 200 (`START_RATING`), and no rating goes below 100. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
 - **1v1:** ordinary Elo.
 - **2v2:** each side plays as the average of its two ratings, and both players move as their side did.
 - **Free-for-all and 3 players:** players are placed by the result (winners first, then by score, then by who stayed in longest), and every pair counts as a game between them. A player's change is K ÷ (players − 1) × the sum of (result − expected), so a four-player game moves a rating about as much as one 1v1 game.

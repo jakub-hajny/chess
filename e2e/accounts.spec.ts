@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { type APIRequestContext, type Browser, type Page, expect, test } from '@playwright/test'
-import { parseSquare } from '../src/engine/index.ts'
+import { START_RATING, parseSquare } from '../src/engine/index.ts'
 import { DATABASE, GAME_SERVER } from '../playwright.config.ts'
 
 const API = `http://localhost:${GAME_SERVER}`
 const PASSWORD = 'e2e-only-password-1'
+/** Two new players' ratings once one has beaten the other. */
+const WINNER = START_RATING + 20, LOSER = START_RATING - 20
 const uniqueName = (prefix: string) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`
 
 async function signUp(page: Page, name: string, password = PASSWORD) {
@@ -65,7 +67,7 @@ test('accounts: sign up, play under your name, and find the game on your profile
   const code = page.url().split('/').pop()!
   await page.getByRole('button', { name: 'White Sit here' }).click()
   await expect(page.locator('.plate.strip:not(.top) .pname .pn')).toHaveText(name)
-  await expect(page.locator('.plate.strip:not(.top) .prating')).toHaveText('1200?')
+  await expect(page.locator('.plate.strip:not(.top) .prating')).toHaveText(`${START_RATING}?`)
   // Others see the mark beside an account's name.
   const watcher = await newContextPage(browser)
   await watcher.goto(page.url())
@@ -247,7 +249,7 @@ test('ratings: a rated 1v1 between two accounts moves both ratings and fills the
   await signUp(b, black)
   await b.goto(`/g/${code}`)
   await b.getByRole('button', { name: 'Black Sit here' }).click()
-  await expect(a.locator('.plate.strip.top .prating')).toHaveText('1200?')
+  await expect(a.locator('.plate.strip.top .prating')).toHaveText(`${START_RATING}?`)
 
   // It moves both ratings, so it takes both to start it, as it's set up now: any change, and they're asked again.
   await expect(a.getByRole('button', { name: 'Start game' })).toHaveCount(0)
@@ -274,26 +276,26 @@ test('ratings: a rated 1v1 between two accounts moves both ratings and fills the
   await move(a, 'g2', 'g4')
   await move(b, 'd8', 'h4')
   const changes = a.getByRole('list', { name: 'Rating changes' })
-  await expect(changes).toContainText(`You1180\u221220`)
-  await expect(changes).toContainText(`${black}1220+20`)
-  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1180?')
+  await expect(changes).toContainText(`You${LOSER}\u221220`)
+  await expect(changes).toContainText(`${black}${WINNER}+20`)
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText(`${LOSER}?`)
 
   // The winner's profile: rating, record, graph and the game's change.
   await b.goto(`/u/${black}`)
   const stats = b.locator('.stats')
-  await expect(stats).toContainText('Rating1220provisional')
-  await expect(stats).toContainText('Highest1220')
+  await expect(stats).toContainText(`Rating${WINNER}provisional`)
+  await expect(stats).toContainText(`Highest${WINNER}`)
   await expect(stats).toContainText('Rated games1')
   await expect(stats).toContainText('Won, drawn, lost1 / 0 / 0')
-  await expect(b.getByRole('img', { name: /from 1200 to 1220/ })).toBeVisible()
+  await expect(b.getByRole('img', { name: new RegExp(`from ${START_RATING} to ${WINNER}`) })).toBeVisible()
   await expect(b.locator('.game-list .outcome')).toHaveText('Won+20')
 
   // The leaderboard, best first.
   await b.goto('/leaderboard')
   const rows = b.locator('table.leaders tbody tr')
   await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText(`1${black}1220?1`)
-  await expect(rows.nth(1)).toContainText(`2${white}1180?1`)
+  await expect(rows.nth(0)).toContainText(`1${black}${WINNER}?1`)
+  await expect(rows.nth(1)).toContainText(`2${white}${LOSER}?1`)
 })
 
 /** Two signed-in players at the two sides of a new rated 1v1. */
@@ -349,10 +351,10 @@ test('ratings: a rated game that ends while the database is down still counts, r
 
   // On to the next game before it's saved.
   await a.getByRole('button', { name: 'Back to the lobby for a rematch' }).click()
-  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1200?')
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText(`${START_RATING}?`)
   sql(`DROP TRIGGER ${trigger}`)
-  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText('1220?', { timeout: 45_000 })
-  await expect(a.locator('.plate.strip.top .prating')).toHaveText('1180?')
+  await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText(`${WINNER}?`, { timeout: 45_000 })
+  await expect(a.locator('.plate.strip.top .prating')).toHaveText(`${LOSER}?`)
   await a.goto(`/u/${black}`)
   await expect(a.locator('.stats')).toContainText('Won, drawn, lost0 / 0 / 1')
   await expect(a.locator('.game-list li')).toHaveCount(1)

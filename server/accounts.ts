@@ -302,8 +302,8 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       const { token, stmt } = await newSession(env, id)
       try {
         await env.DB.batch([
-          env.DB.prepare('INSERT INTO users (id, name, name_key, pass_hash, pass_salt, created) VALUES (?, ?, ?, ?, ?, ?)')
-            .bind(id, name, name.toLowerCase(), hash, salt, created),
+          env.DB.prepare('INSERT INTO users (id, name, name_key, pass_hash, pass_salt, created, rating, peak) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)')
+            .bind(id, name, name.toLowerCase(), hash, salt, created, START_RATING),
           stmt,
         ])
       } catch (e) {

@@ -21,7 +21,7 @@ function scoredEnd(mode: Mode, scores: number[], outAt: (number | null)[] = []):
 describe('Elo ratings', () => {
   it('moves equal 1v1 players by 20 in their first 20 games, then by 10', () => {
     const won = resign(newGame('duel'), 1)
-    expect(rate(won, fresh(2))).toEqual([[1200, 1220], [1200, 1180]])
+    expect(rate(won, fresh(2))).toEqual([[START_RATING, START_RATING + 20], [START_RATING, START_RATING - 20]])
     expect(rate(won, fresh(2, 1500, 20))).toEqual([[1500, 1510], [1500, 1490]])
     // A provisional player against an established one: only K differs.
     expect(rate(won, [{ rating: 1200, games: 3 }, { rating: 1200, games: 50 }])).toEqual([[1200, 1220], [1200, 1190]])
@@ -37,7 +37,7 @@ describe('Elo ratings', () => {
 
   it('moves a draw between equals not at all, and between unequals towards each other', () => {
     const draw = agreeEnd(agreeEnd(newGame('duel'), 0, true), 1, true)
-    expect(rate(draw, fresh(2))).toEqual([[1200, 1200], [1200, 1200]])
+    expect(rate(draw, fresh(2))).toEqual([[START_RATING, START_RATING], [START_RATING, START_RATING]])
     expect(rate(draw, [{ rating: 1400, games: 30 }, { rating: 1200, games: 30 }])).toEqual([[1400, 1395], [1200, 1205]])
   })
 

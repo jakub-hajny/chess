@@ -11,7 +11,8 @@ import { type GameState, standings, teamOf } from './game.ts'
 import { geometry } from './geometry.ts'
 import type { Color } from './board.ts'
 
-export const START_RATING = 1200
+/** What a new account starts at. To change it for existing accounts too, move them all by the same amount: see migration 0004. */
+export const START_RATING = 200
 /** Ratings move faster, and are marked provisional, for a player's first 20 rated games. */
 export const PROVISIONAL_GAMES = 20
 export const RATING_FLOOR = 100
