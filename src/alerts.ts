@@ -110,3 +110,33 @@ export function needOf(room: RoomView, seat: Color): Need | null {
     body: !last ? 'The game has started.' : last.color === seat ? 'It’s your turn again.' : `${who(room, last.color)} played ${last.text}.`,
   }
 }
+
+/**
+ * How a game stands for the list on a player's home page, and whether it needs
+ * them or has news for them. Null if there's nothing to go back for: it's over,
+ * and they've seen how it ended.
+ */
+export function glanceOf(room: RoomView, seat: Color, seen: boolean): { title: string; needed: boolean } | null {
+  const g = room.phase === 'playing' ? room.game : null
+  const need = needOf(room, seat)
+  const ready = !!room.seats[seat]?.ready
+  if (g?.result) {
+    if (need?.kind === 'again') return { title: need.title, needed: true }
+    if (ready) return { title: 'You asked for a rematch', needed: false }
+    return seen ? null : { title: headline(room, seat), needed: true }
+  }
+  if (g) {
+    if (need) return { title: need.title, needed: true }
+    // Bots think in the browser of a player who has the game open. While no one has, it stands still.
+    if (g.active[seat] && room.seats[g.turn]?.bot && room.botRunner === null) return { title: 'Waiting for you', needed: true }
+    return { title: headline(room, seat), needed: false }
+  }
+  if (!isFull(room)) return { title: headline(room, seat), needed: false }
+  const others = colorsOf(room.mode).filter(c => c !== seat && !room.seats[c]!.bot)
+  // For a rated game, everyone has to say they're ready.
+  if (ready) return { title: `Waiting for ${people(room, others.filter(c => !room.seats[c]!.ready))}`, needed: false }
+  // Everyone has a seat, but that doesn't mean that anyone is there.
+  return others.some(c => room.seats[c]!.online || room.seats[c]!.ready)
+    ? { title: 'Everyone’s here', needed: true }
+    : { title: 'Ready to start', needed: false }
+}

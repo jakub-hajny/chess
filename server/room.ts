@@ -1,17 +1,19 @@
 import { DurableObject } from 'cloudflare:workers'
-import { type Need, isFull, needOf } from '../src/alerts.ts'
+import { type Need, glanceOf, isFull, modeOf, needOf } from '../src/alerts.ts'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
   PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
   hasCheckers, ratable, scored, spawnPiece, timeLeft,
 } from '../src/engine/index.ts'
 import {
-  AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, NAME_MAX, PING, PONG, type PushSub, type RoomView, type ServerMsg,
+  AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, type MyGame, NAME_MAX, PING, PONG, type PushSub, type RoomView,
+  type ServerMsg,
   awayLimit, isClock, isLevel, isSpawnCosts, isVariant,
 } from '../src/protocol.ts'
 import { type FinishedGame, type User, devicesOf, forgetDevice, newId, ratingOf, saveGame, userOf } from './accounts.ts'
 import { sha256 } from './hash.ts'
 import type { Env } from './index.ts'
+import { noteRoom } from './myGames.ts'
 import { isPushSub, push } from './push.ts'
 
 interface Seat {
@@ -39,6 +41,8 @@ interface Seat {
   shown?: number
   /** When they last got a notification that everyone's here. */
   gathered?: number
+  /** The last game here that they've seen the end of, by its number. */
+  saw?: number
 }
 
 /** A finished game on its way to the database, kept with the room until it's there. */
@@ -77,6 +81,8 @@ interface Room {
   rated: boolean
   /** Once a rated game is saved: each player's rating before and after it. */
   ratings: [number, number][] | null
+  /** The signed-in players who have this down among their games on the go, in the database. */
+  listed: string[]
 }
 
 interface Tag {
@@ -132,6 +138,11 @@ export class GameRoom extends DurableObject<Env> {
       if (room && room.variant === undefined) room.variant = 'chess'
       if (room && room.unsaved === undefined) Object.assign(room, { filed: room.saved, unsaved: [] })
       if (room && room.round === undefined) Object.assign(room, { round: room.game ? 1 : 0, score: null, counted: 0 })
+      if (room && room.listed === undefined) {
+        room.listed = []
+        // If a game is over, no one kept track of who has seen how it ended: it's not news any more.
+        if (room.game?.result) for (const s of room.seats) if (s) s.saw = room.round
+      }
       if (room?.game && room.game.since === undefined) {
         Object.assign(room.game, { clock: null, time: [0, 0, 0, 0], since: room.turnSince ?? Date.now() })
       }
@@ -146,10 +157,25 @@ export class GameRoom extends DurableObject<Env> {
       // 4D has no checkers.
       code, variant: hasCheckers(mode) ? variant : 'chess', mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby',
       round: 0, score: null, counted: 0, seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
-      filed: null, saved: null, unsaved: [], rated: false, ratings: null,
+      filed: null, saved: null, unsaved: [], rated: false, ratings: null, listed: [],
     }
     await this.save()
     return true
+  }
+
+  /**
+   * How this game stands, for the list on a player's home page. Theirs is the
+   * seat of the account they're signed in with, or a guest's whose token their
+   * browser has. An account's seat isn't listed by its token alone: someone who
+   * signs out doesn't leave their games to whoever uses the browser next.
+   * `seated` tells whether the token is still good for a seat. Null if there's
+   * no such room, or not any more.
+   */
+  async glance(token: string | null, user: string | null): Promise<{ game: MyGame | null; seated: boolean } | null> {
+    const r = this.room
+    if (!r) return null
+    const seat = r.seats.findIndex(s => s && !s.bot && (s.user ? s.user === user : s.token === token))
+    return { game: seat < 0 ? null : this.entry(seat as Color), seated: r.seats.some(s => s && s.token === token) }
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -215,10 +241,13 @@ export class GameRoom extends DurableObject<Env> {
       else await this.schedule()
       return
     }
-    if (this.room.unsaved.length) console.error('Giving up on games that could never be saved', this.room.unsaved.map(u => u.id))
+    const { code, listed, unsaved } = this.room
+    if (unsaved.length) console.error('Giving up on games that could never be saved', unsaved.map(u => u.id))
     for (const ws of this.ctx.getWebSockets()) ws.close(4000, 'Room expired')
     await this.ctx.storage.deleteAll()
     this.room = null
+    // Only now, as this can take a while, and someone could have opened the room meanwhile.
+    await noteRoom(this.env, code, [], listed).catch(e => console.error('Could not take the room off its players’ lists', e))
   }
 
   // --- helpers ---
@@ -239,6 +268,7 @@ export class GameRoom extends DurableObject<Env> {
     this.count()
     this.file()
     this.tell()
+    this.see()
     await this.save()
     this.broadcast()
     if (await this.flush()) this.broadcast()
@@ -361,18 +391,74 @@ export class GameRoom extends DurableObject<Env> {
     s.shown = Date.now()
   }
 
+  /** Notes who has seen how the game ended. True if that's anyone new. */
+  private see(): boolean {
+    const r = this.room!
+    if (r.phase !== 'playing' || !r.game?.result) return false
+    const now = r.seats.filter((s, i) => s && s.saw !== r.round && this.watched(i))
+    for (const s of now) s!.saw = r.round
+    return now.length > 0
+  }
+
   /**
    * A player may have missed what was last left to one of their pages, if that
    * was after the last sign of them there. Unless they're looking at another,
-   * they get a notification after all.
+   * they get a notification after all. True if so.
    */
-  private missed(ws: WebSocket, seat: Color, lastSeen: number) {
+  private missed(ws: WebSocket, seat: Color, lastSeen: number): boolean {
     const s = this.room!.seats[seat]
-    if (!s?.shown || s.shown <= lastSeen || this.watched(seat, ws)) return
+    if (!s?.shown || s.shown <= lastSeen || this.watched(seat, ws)) return false
     const need = needOf(this.view(ws), seat)
-    if (!need) return
+    if (!need) return false
     delete s.told?.[need.kind]
+    delete s.saw
     this.notify(s)
+    return true
+  }
+
+  /** A player's game as the list on their home page shows it. Null if they've nothing to go back for. */
+  private entry(seat: Color): MyGame | null {
+    const r = this.room!
+    const room = this.view()
+    const now = glanceOf(room, seat, r.seats[seat]!.saw === r.round)
+    if (!now) return null
+    const g = r.phase === 'playing' ? r.game : null
+    const mode = modeOf(room)
+    return {
+      code: r.code, variant: g ? (isCheckers(g) ? 'checkers' : 'chess') : r.variant, mode, seat, ...now,
+      names: colorsOf(mode).map(c => r.seats[c]?.name ?? null),
+      ...(g ? {} : { lobby: true }),
+      ...(g && !g.result ? { ago: Date.now() - (r.turnSince ?? Date.now()) } : {}),
+      ...(g?.clock && !g.result ? { left: timeLeft(g, g.turn, Date.now()) } : {}),
+    }
+  }
+
+  /**
+   * Keeps the database's note of who has a game on the go here, for signed-in
+   * players' home pages. It only changes when someone sits down or gets up, or
+   * the game ends. If it can't be written now, the next change tries again.
+   */
+  private listing = false
+  private async list() {
+    const r = this.room!
+    if (this.listing) return
+    this.listing = true
+    try {
+      for (;;) {
+        const users = r.seats.flatMap((s, i) => (s?.user && this.entry(i as Color) ? [s.user] : []))
+        const add = users.filter(u => !r.listed.includes(u))
+        const drop = r.listed.filter(u => !users.includes(u))
+        if (!add.length && !drop.length) return
+        await noteRoom(this.env, r.code, add, drop)
+        if (this.room !== r) return
+        r.listed = users
+        await this.ctx.storage.put('room', r)
+      }
+    } catch (e) {
+      console.error('Could not note whose game this is', e)
+    } finally {
+      this.listing = false
+    }
   }
 
   /** The players about to get a notification, by their seats' tokens. */
@@ -442,12 +528,16 @@ export class GameRoom extends DurableObject<Env> {
     return !!(s.push || s.reachable)
   }
 
-  /** Notes whether someone is looking at a page: not if there's an `idle`, the time since they last touched it. */
-  private look(ws: WebSocket, idle: unknown) {
+  /**
+   * Notes whether someone is looking at a page: not if there's an `idle`, the
+   * time since they last touched it. True if that changes what they've seen.
+   */
+  private look(ws: WebSocket, idle: unknown): boolean {
     const { hidden: _, ...tag } = this.tag(ws)
     const away = typeof idle === 'number'
     ws.serializeAttachment({ ...tag, ...(away ? { hidden: true } : {}) } satisfies Tag)
-    if (away && idle > HERE_MS && tag.seat !== null) this.missed(ws, tag.seat, Date.now() - idle)
+    if (!away) return this.see()
+    return idle > HERE_MS && tag.seat !== null && this.missed(ws, tag.seat, Date.now() - idle)
   }
 
   private view(except?: WebSocket): RoomView {
@@ -537,6 +627,7 @@ export class GameRoom extends DurableObject<Env> {
     if (touch) r.touched = Date.now()
     await this.ctx.storage.put('room', r)
     await this.schedule()
+    this.ctx.waitUntil(this.list())
   }
 
   /** Sets the room to wake for whatever comes first. */
@@ -925,8 +1016,8 @@ export class GameRoom extends DurableObject<Env> {
         break
       }
       case 'look':
-        this.look(ws, msg.idle)
         // No one else needs to know.
+        if (this.look(ws, msg.idle)) await this.save(false)
         return
       case 'notify': {
         const { token, user } = r.seats[this.seated(ws)]!

@@ -25,19 +25,8 @@ import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
 import { clockLong, waitText } from './time.ts'
+import { useNow } from './useNow.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
-
-function useNow(ticking: boolean) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!ticking) return
-    const tick = () => setNow(Date.now())
-    tick()
-    const id = setInterval(tick, 1000)
-    return () => clearInterval(id)
-  }, [ticking])
-  return now
-}
 
 /** Chess or checkers: the game being played, or about to be. */
 const variantOf = (room: RoomView): Variant => (room.game ? (isCheckers(room.game) ? 'checkers' : 'chess') : room.variant)

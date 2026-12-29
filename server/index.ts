@@ -40,6 +40,8 @@ function withCors(res: Response, origin: string | null): Response {
   out.headers.set('Access-Control-Allow-Origin', origin)
   out.headers.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
   out.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+  // Browsers ask before each request with one of those headers. This lets them remember the answer for two hours.
+  out.headers.set('Access-Control-Max-Age', '7200')
   out.headers.set('Vary', 'Origin')
   return out
 }

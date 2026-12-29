@@ -18,7 +18,7 @@ export function AlertCard({ room }: { room: RoomView }) {
       </label>
       <NotifySwitch label="Send a notification to this device">
         {slow
-          ? 'With this on, you can close this page and come back when it’s your move. A game is kept for a week after anyone last opened it.'
+          ? 'With this on, you can close this page and come back when it’s your move. You’ll find the game on the home page: it’s kept for a week after anyone last opened it.'
           : 'It comes when it’s your move and you aren’t looking at this page.'}
       </NotifySwitch>
     </div>

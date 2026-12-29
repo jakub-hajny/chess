@@ -14,6 +14,7 @@ import {
 import { base64url, hex, sha256 } from './hash.ts'
 import type { Env } from './index.ts'
 import { NEW_ACCOUNTS, PASSWORDS, SIGN_INS, count, forget, minutes, waitFor } from './limits.ts'
+import { myGames } from './myGames.ts'
 import { isPushSub, publicKey } from './push.ts'
 
 const SESSION_MS = 180 * 24 * 3600_000
@@ -352,6 +353,9 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       return json({ name: user.name, created: row?.created ?? 0 } satisfies Me)
     }
 
+    // Guests have games on the go too: signing in only adds to the list.
+    if (route === 'POST /me/games') return json(await myGames(env, await userOf(env, bearer(req)), (await body(req)).seats))
+
     if (route === 'POST /me/password') {
       const user = await signedIn(req, env)
       const b = await body(req)
@@ -394,6 +398,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       // Their games stay, for the other players, showing "Deleted player".
       await env.DB.batch([
         env.DB.prepare('DELETE FROM game_players WHERE user_id = ?').bind(user.id),
+        env.DB.prepare('DELETE FROM player_rooms WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
       ])

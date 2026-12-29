@@ -16,7 +16,7 @@ Games can be timed, with presets from bullet (1 minute a side) to classical, or 
 
 Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves. "Rematch" starts another game with the same settings as soon as everyone has pressed it, with sides swapped, or with three or four players everyone one seat further round. The room keeps a running score ("Ana 3 – 2 Ben") for as long as the same players stay at the board.
 
-A sound and the browser tab's title say when it's your move, and a notification can tell you while the page is closed. So a game with no clock can go on for days, with the players never there at the same time.
+A sound and the browser tab's title say when it's your move, and a notification can tell you while the page is closed. So a game with no clock can go on for days, with the players never there at the same time. The home page lists the games you have on the go, the ones waiting for you first.
 
 For people playing in the same room there are two more pages, which need no game server and keep their state in the browser:
 
@@ -40,6 +40,15 @@ A seat is tied to a random token kept in the browser's localStorage, so a player
 
 A connection can die without closing, as a phone's does when it loses its signal. So the page sends a small ping every 4 seconds, which Cloudflare answers without waking the game. After 4 seconds without an answer, the page connects again, and sends its last move again if that didn't get through. The server counts a page as gone after 90 seconds without a ping; a tab in the background sends one only about once a minute.
 
+### Your games
+
+The home page asks the server how each of your games stands (`POST /me/games`, in `server/myGames.ts`), and asks again every 20 seconds while you're there. Each room answers for itself, in the same words as at the top of its own page.
+
+- **Which games:** those your browser has a seat in, and with an account, those you've joined on any other device too. For that, a room notes in the database which signed-in players have a game on the go there (the `player_rooms` table), and takes the note away once they don't. If the database is down just then, the room makes up for it at its next change.
+- **How long:** a game stays listed until you've seen how it ended, and comes back if someone wants a rematch.
+- **Signing out** takes an account's games off the list, though the browser still has the seats, as someone else may use it next.
+- A browser forgets its seats in rooms that have been cleared away, or that someone has freed.
+
 ### Sound and notifications
 
 What's worth telling a player, and in which words, is decided in `src/alerts.ts`, which the page and the server share: everyone's here, your move, an offer to end the game, the result, and someone wanting a rematch. Each is told once. While the page is open, it plays a sound and changes the tab's title (`src/app/attention.ts`).
@@ -56,7 +65,7 @@ Notifications are Web Push, turned on for each device in a game or on your profi
 
 ### Accounts
 
-Anyone can play as a guest. With an account (a name and a password, no email), you play under your account name and your finished games are kept on your profile at `/u/NAME`, each at its own lasting link `/game/ID` with the analysis.
+Anyone can play as a guest. With an account (a name and a password, no email), you play under your account name, find your games on every device you sign in on, and your finished ones are kept on your profile at `/u/NAME`, each at its own lasting link `/game/ID` with the analysis.
 
 - **Database:** Cloudflare D1, bound as `DB`. The tables are in `migrations/`. The account endpoints are in `server/accounts.ts`.
 - **Passwords never reach the server.** The page stretches the password with PBKDF2 (300,000 rounds of SHA-256, salted with the site and the account name) and sends only the result. The server stores SHA-256 of that result with a random salt per account. This keeps password hashing slow for anyone with a copy of the database, while the server stays within the free plan's CPU allowance.
@@ -97,7 +106,7 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, come back to them from the home page, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed.
 
 ## Deploy
 

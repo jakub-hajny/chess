@@ -6,6 +6,7 @@ import { useAccount } from './account.ts'
 import { Board } from './Board.tsx'
 import { Board3D } from './Board3D.tsx'
 import { ASPECT } from './view3d.ts'
+import { MyGames } from './MyGames.tsx'
 import { navigate } from './nav.ts'
 import { TooMany, createRoom, setName, useRoom } from './net.ts'
 import { Rules } from './Rules.tsx'
@@ -98,6 +99,7 @@ export function Home() {
   return (
     <main className="home">
       <div className="home-top"><AccountButton /></div>
+      <MyGames />
       <section className="hero">
         <div className={`hero-board${mode === 'hyper' ? ' d3' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
           {variant === 'checkers'

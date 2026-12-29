@@ -34,6 +34,15 @@ export function waitText(ms: number): string {
   return `${Math.ceil(ms / 1000)} s`
 }
 
+/** Roughly how long ago: "just now", "5 min ago", "3 h ago", "2 days ago". */
+export function agoText(ms: number): string {
+  const min = Math.floor(ms / 60_000)
+  if (min < 1) return 'just now'
+  if (min < 60) return `${min} min ago`
+  const h = Math.floor(min / 60)
+  return h < 48 ? `${h} h ago` : `${Math.floor(h / 24)} days ago`
+}
+
 /** Minutes, as short as they go: 5, 2.5, or 30s under a minute. */
 const mins = (ms: number) => (ms < 60_000 ? `${ms / 1000}s` : String(Math.round((ms / 60_000) * 100) / 100))
 

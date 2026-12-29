@@ -103,3 +103,27 @@ export async function resign(page: Page) {
   await page.getByRole('button', { name: 'Resign…' }).click()
   await page.getByRole('button', { name: 'Yes, resign' }).click()
 }
+
+/** For accounts that only exist in the tests' own database. */
+export const PASSWORD = 'e2e-only-password-1'
+
+/** Creates an account in the page's dialog. */
+export async function signUp(page: Page, name: string, password = PASSWORD) {
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('tab', { name: 'Create an account' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill(name)
+  await dialog.getByLabel('Password', { exact: true }).fill(password)
+  await dialog.getByLabel('Password again').fill(password)
+  await dialog.getByRole('button', { name: 'Create the account' }).click()
+  await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
+}
+
+/** Signs in there. */
+export async function signIn(page: Page, name: string, password = PASSWORD) {
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill(name)
+  await dialog.getByLabel('Password', { exact: true }).fill(password)
+  await dialog.getByRole('button', { name: 'Sign in' }).click()
+}

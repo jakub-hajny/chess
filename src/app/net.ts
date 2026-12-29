@@ -55,6 +55,15 @@ export const store = {
       // Private mode: the seat just won't survive a refresh.
     }
   },
+  /** What there is with names that start like this: the rest of each name. */
+  under: (k: string) => {
+    try {
+      const start = 'crossboard:' + k
+      return Object.keys(localStorage).filter(x => x.startsWith(start)).map(x => x.slice(start.length))
+    } catch {
+      return []
+    }
+  },
 }
 
 export const useRoom = create<RoomStore>(() => ({

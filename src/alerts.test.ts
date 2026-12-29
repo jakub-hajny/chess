@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { headline, needOf, score } from './alerts.ts'
+import { glanceOf, headline, needOf, score } from './alerts.ts'
 import { type Color, type GameState, type Mode, agreeEnd, applyMove, newGame, parseSquare, resign } from './engine/index.ts'
 import type { RoomView, SeatView } from './protocol.ts'
 
@@ -96,5 +96,48 @@ describe('the running score', () => {
     expect(score(points(room('teams', null), 1, 0, 1, 0), 3)).toBe('Ben & Dan 0 – 1 Ana & Cleo')
     expect(score(points(room('teams', null), 2, 0, 1, 1), 3)).toBe('Games won: Ana 2, Cleo 1, Dan 1, Ben 0')
     expect(score(points(room('tri', null), 0, 1, 0), 0)).toBe('Games won: Ben 1, Ana 0, Cleo 0')
+  })
+})
+
+describe('a game in the list on your home page', () => {
+  const glance = (r: RoomView, c: Color, seen = false) => glanceOf(r, c, seen)
+
+  it('says whose move it is, and what else you’re needed for', () => {
+    const g = newGame('duel')
+    expect(glance(room('duel', g), 0)).toEqual({ title: 'Your move', needed: true })
+    expect(glance(room('duel', g), 1)).toEqual({ title: 'Ana to move', needed: false })
+    expect(glance(room('duel', agreeEnd(g, 0, true)), 1)).toEqual({ title: 'Ana offers a draw', needed: true })
+    // Out of the game, and it goes on without you.
+    expect(glance(room('ffa', resign(newGame('ffa'), 0)), 0)).toEqual({ title: 'Ben to move', needed: false })
+  })
+
+  it('a bot can’t move while no one has the game open', () => {
+    const g = seats(room('duel', move(newGame('duel'), 0, 'e2', 'e4')), {}, { name: 'Easy bot', bot: 'easy' })
+    expect(glance(g, 0)).toEqual({ title: 'Waiting for you', needed: true })
+    expect(glance({ ...g, botRunner: 0 }, 0)).toEqual({ title: 'Easy bot to move', needed: false })
+    // Someone who is out can leave that to the others.
+    const out = seats(room('ffa', resign(newGame('ffa'), 0)), {}, { bot: 'easy' })
+    expect(glance(out, 0)).toEqual({ title: 'Ben to move', needed: false })
+    expect(glance(out, 2)).toEqual({ title: 'Waiting for you', needed: true })
+  })
+
+  it('in the lobby, whether anyone is there', () => {
+    const r = room('duel', null)
+    expect(glance({ ...r, seats: [r.seats[0], null, null, null] }, 0)).toEqual({ title: 'Waiting for players: 1 of 2', needed: false })
+    expect(glance(r, 0)).toEqual({ title: 'Everyone’s here', needed: true })
+    expect(glance(seats(r, {}, { online: false }), 0)).toEqual({ title: 'Ready to start', needed: false })
+    expect(glance(seats(r, {}, { online: false, bot: 'easy' }), 0)).toEqual({ title: 'Ready to start', needed: false })
+    // A rated game waits for everyone to say they're ready.
+    expect(glance(seats(r, {}, { online: false, ready: true }), 0)).toEqual({ title: 'Everyone’s here', needed: true })
+    expect(glance(seats(r, { ready: true }, {}), 0)).toEqual({ title: 'Waiting for Ben', needed: false })
+  })
+
+  it('once it’s over, until you’ve seen how it ended, and again if there’s to be a rematch', () => {
+    const r = room('duel', resign(newGame('duel'), 1))
+    expect(glance(r, 0)).toEqual({ title: 'You win!', needed: true })
+    expect(glance(r, 1)).toEqual({ title: 'Ana wins', needed: true })
+    expect(glance(r, 0, true)).toBeNull()
+    expect(glance(seats(r, {}, { ready: true }), 0, true)).toEqual({ title: 'Ben wants a rematch', needed: true })
+    expect(glance(seats(r, { ready: true }), 0, true)).toEqual({ title: 'You asked for a rematch', needed: false })
   })
 })

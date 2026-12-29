@@ -1,12 +1,12 @@
 // A player's profile at /u/NAME: their finished games, and on your own
 // profile, your account settings.
 import { useEffect, useState } from 'react'
-import { type Color, PROVISIONAL_GAMES, START_RATING, colorsOf, partner } from '../engine/index.ts'
-import type { GameSummary, Profile as ProfileData, SavedPlayer } from '../protocol.ts'
+import { PROVISIONAL_GAMES, START_RATING } from '../engine/index.ts'
+import type { GameSummary, Profile as ProfileData } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { NotifySwitch } from './AlertCard.tsx'
 import { changePassword, deleteAccount, loadProfile, problem, signOut, useAccount } from './account.ts'
-import { MODE_TITLE, dateText, signedChange } from './layout.ts'
+import { MODE_TITLE, dateText, opponents, signedChange } from './layout.ts'
 import { navigate } from './nav.ts'
 import { RatingGraph } from './RatingGraph.tsx'
 import { clockShort } from './time.ts'
@@ -128,22 +128,6 @@ function Ratings({ data, mine }: { data: ProfileData; mine: boolean }) {
   )
 }
 
-const shown = (p: SavedPlayer | undefined) => p?.name || 'Someone'
-
-/** Who else played, from the profile owner's side: "against Ann" or "with Ben, against Cleo and Dan". */
-function opponents(g: GameSummary): string {
-  const list = (cs: Color[]) => {
-    const names = cs.map(c => shown(g.players[c]))
-    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
-  }
-  const others = colorsOf(g.mode).filter(c => c !== g.color)
-  if (g.mode === 'teams') {
-    const mate = partner(g.color)
-    return `with ${shown(g.players[mate])}, against ${list(others.filter(c => c !== mate))}`
-  }
-  return `against ${list(others)}`
-}
-
 function outcome(g: GameSummary): ['won' | 'lost' | 'draw', string] {
   if (!g.result.winners.length) return ['draw', 'Draw']
   if (g.result.winners.includes(g.color)) return ['won', g.result.winners.length > 1 && g.mode !== 'teams' ? 'Shared win' : 'Won']
@@ -163,7 +147,7 @@ function GameRow({ g }: { g: GameSummary }) {
           {change !== null && <span className="change">{signedChange(change)}</span>}
         </span>
         <span className="game-what">
-          <span><strong>{MODE_TITLE[g.mode]}</strong> {opponents(g)}</span>
+          <span><strong>{MODE_TITLE[g.mode]}</strong> {opponents(g.mode, g.color, g.players.map(p => p.name))}</span>
           <span className="muted">{g.result.reason}</span>
         </span>
         <span className="game-when muted">

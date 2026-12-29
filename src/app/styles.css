@@ -114,6 +114,18 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .board { display: block; width: 100%; height: 100%; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
 
 /* Home */
+.my-games { max-width: 1240px; margin: 0 auto; padding: 8px 16px 0; display: grid; gap: 10px; }
+.my-games ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+.my-games a, .my-games .blank { min-height: 66px; border-radius: 12px; background: var(--bg2); }
+.my-games a {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; height: 100%; padding: 8px 14px;
+  border: 1.5px solid transparent; color: var(--ink); text-decoration: none;
+}
+.my-games a:hover { background: var(--line); }
+.my-games .needed { border-color: var(--accent); }
+.my-games .link { justify-self: start; }
+.my-games .game-what .muted { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.my-games .game-when { font-variant-numeric: tabular-nums; }
 .home .hero {
   max-width: 1240px; margin: 0 auto; padding: 24px 16px 40px; display: grid; gap: 28px; align-items: center;
   grid-template-areas: 'text' 'board';

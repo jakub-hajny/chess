@@ -109,7 +109,7 @@ export function SignInDialog({ onClose, start = 'in' }: { onClose: () => void; s
           </button>
           <button type="button" className="link" onClick={onClose}>Cancel</button>
         </div>
-        {tab === 'in' && <p className="muted">You can always play without an account. With one, your finished games are kept on your profile.</p>}
+        {tab === 'in' && <p className="muted">You can always play without an account. With one, your games are there on every device you sign in on, and finished ones are kept on your profile.</p>}
       </form>
     </dialog>
   )

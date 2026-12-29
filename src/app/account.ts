@@ -3,7 +3,7 @@
 // name), and only the result goes to the server. The session token is kept in
 // localStorage and sent with each request, and to rooms when joining.
 import { create } from 'zustand'
-import { ACCOUNT_NAME_RE, type LeaderboardEntry, type Me, PASSWORD_MIN, type Profile, type PushSub, type SavedGame } from '../protocol.ts'
+import { ACCOUNT_NAME_RE, type LeaderboardEntry, type Me, type MyGames, PASSWORD_MIN, type Profile, type PushSub, type SavedGame } from '../protocol.ts'
 import { HTTP, reconnect, store } from './net.ts'
 
 const ROUNDS = 300_000
@@ -112,6 +112,9 @@ export const loadPushKey = async () => (await api<{ key: string }>('GET', '/push
 export const savePush = (sub: PushSub) => api<void>('POST', '/me/push', { sub })
 
 export const dropPush = () => api<void>('DELETE', '/me/push')
+
+/** The games on the go in these seats of this browser (tokens by room), and those of whoever is signed in. */
+export const loadMyGames = (seats: Record<string, string | null>) => api<MyGames>('POST', '/me/games', { seats })
 
 export const loadLeaderboard = async () => (await api<{ players: LeaderboardEntry[] }>('GET', '/leaderboard')).players
 

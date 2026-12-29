@@ -155,6 +155,37 @@ export const isClock = (v: unknown): v is Clock => {
 }
 export const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/
 
+// --- The home page's list of your games ---
+
+/** A game a player has on the go, or one that ended without them seeing how. */
+export interface MyGame {
+  code: string
+  variant: Variant
+  mode: Mode
+  /** The player's own color. */
+  seat: Color
+  /** Who sits where; null for a free seat. */
+  names: (string | null)[]
+  /** It hasn't started yet. */
+  lobby?: true
+  /** How it stands, in a few words: "Your move", "Ben to move", "Waiting for players: 1 of 2". */
+  title: string
+  /** It's waiting for this player, or has news for them. */
+  needed: boolean
+  /** While it's being played: how long ago the turn began, and with a clock, how long the player on move has left (ms). */
+  ago?: number
+  left?: number
+}
+
+export interface MyGames {
+  games: MyGame[]
+  /** Rooms where the browser's seat is no longer any good: the room has been cleared away, or someone has freed the seat. */
+  gone: string[]
+}
+
+/** A page asks about this many of its browser's seats at a time. */
+export const SEATS_MAX = 30
+
 // --- Accounts ---
 
 /** Account names: 3 to 20 letters, digits, _ or -. They can't be changed, as passwords are stretched with them. */

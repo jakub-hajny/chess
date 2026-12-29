@@ -2,32 +2,12 @@ import { execFileSync } from 'node:child_process'
 import { type APIRequestContext, type Browser, type Page, expect, test } from '@playwright/test'
 import { type Color, START_RATING, parseSquare } from '../src/engine/index.ts'
 import { DATABASE, GAME_SERVER } from '../playwright.config.ts'
-import { api, caller, newRoom } from './helpers.ts'
+import { PASSWORD, api, caller, newRoom, signIn, signUp } from './helpers.ts'
 
 const API = `http://localhost:${GAME_SERVER}`
-const PASSWORD = 'e2e-only-password-1'
 /** Two new players' ratings once one has beaten the other. */
 const WINNER = START_RATING + 20, LOSER = START_RATING - 20
 const uniqueName = (prefix: string) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`
-
-async function signUp(page: Page, name: string, password = PASSWORD) {
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('tab', { name: 'Create an account' }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Name').fill(name)
-  await dialog.getByLabel('Password', { exact: true }).fill(password)
-  await dialog.getByLabel('Password again').fill(password)
-  await dialog.getByRole('button', { name: 'Create the account' }).click()
-  await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
-}
-
-async function signIn(page: Page, name: string, password: string) {
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Name').fill(name)
-  await dialog.getByLabel('Password', { exact: true }).fill(password)
-  await dialog.getByRole('button', { name: 'Sign in' }).click()
-}
 
 /** A guest playing Black from outside the page, sending its moves straight to the server. */
 async function guest(code: string, name: string) {
