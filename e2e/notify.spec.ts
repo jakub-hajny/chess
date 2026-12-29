@@ -232,53 +232,62 @@ test('coming back to a game takes its notifications off the screen, and leaves t
   await expect.poll(() => notes(page)).toEqual([['Your move', '/g/AAAAAA']])
 })
 
-test('when the browser gets no answer from its push service, the card says so, and it can be tried again', async ({ page, context }) => {
+test('when the browser is slow to subscribe, it’s asked only once, and they come on when it answers', async ({ page, context }) => {
   await allow(context)
-  await subscribeAs(page, (await device()).sub)
+  const phone = await device()
+  await subscribeAs(page, phone.sub)
   await page.addInitScript(() => {
     const { subscribe } = PushManager.prototype
     const waiting: (() => void)[] = []
     Object.assign(window, { waiting, answer: () => waiting.splice(0).forEach(go => go()) })
     PushManager.prototype.subscribe = async function (options) {
-      await new Promise<void>(go => waiting.push(go))
+      // It answers at once when there's a subscription already.
+      if (!(await this.getSubscription())) await new Promise<void>(go => waiting.push(go))
       return subscribe.call(this, options)
     }
   })
   const answer = () => page.evaluate(() => (window as unknown as { answer: () => void }).answer())
   /** How many times the browser has been asked and hasn't answered. */
   const waiting = () => page.evaluate(() => (window as unknown as { waiting: unknown[] }).waiting.length)
-  const subscribed = () => page.evaluate(() => localStorage.getItem('test:subscribed') !== null)
-  const failed = page.getByText('This browser couldn’t turn notifications on. Try again in a moment.')
+  const slow = page.getByText('Your browser hasn’t answered yet. If it does, notifications will come on by themselves.')
   await page.clock.install()
-  await host(page)
+  const code = await host(page)
+  const ben = await caller(code)
   const giveUp = async () => {
     await box(page).setChecked(true)
     await expect(page.getByText('If your browser asks, allow notifications.')).toBeVisible()
     await expect.poll(waiting).toBe(1)
+    await page.waitForTimeout(200)
     await page.clock.fastForward(31_000)
-    await expect(failed).toBeVisible()
+    await expect(slow).toBeVisible()
     await expect(box(page)).toBeEnabled()
     await expect(box(page)).not.toBeChecked()
   }
+  const on = async () => {
+    await expect(box(page)).toBeEnabled()
+    await expect(box(page)).toBeChecked()
+    await expect(slow).toHaveCount(0)
+    expect(await notes(page)).toEqual([['Notifications are on', `/g/${code}`]])
+    await expect.poll(() => ben.room().seats[0]!.reachable).toBe(true)
+  }
 
-  // The answer comes after all, but they've been told it didn't work.
+  // Tried twice, and given up on both times: it answers in the end.
+  await giveUp()
   await giveUp()
   await answer()
-  await page.waitForTimeout(300)
-  expect(await subscribed()).toBe(false)
-  await expect(box(page)).not.toBeChecked()
+  await on()
 
-  // It comes while they're trying again: then it's welcome.
+  // The answer comes while they're trying again.
+  await flip(box(page), false)
   await giveUp()
+  await page.evaluate(() => (window as unknown as { notes: Note[] }).notes.splice(0))
   await box(page).setChecked(true)
-  await expect(failed).toHaveCount(0)
-  await expect.poll(waiting).toBe(2)
+  await expect(slow).toHaveCount(0)
+  await page.waitForTimeout(200)
+  expect(await waiting()).toBe(1)
   await answer()
-  await expect(box(page)).toBeEnabled()
-  await expect(box(page)).toBeChecked()
-  await page.waitForTimeout(300)
-  expect(await subscribed()).toBe(true)
-  expect(await notes(page)).toHaveLength(1)
+  await on()
+  ben.close()
 })
 
 test('where notifications can’t be turned on, the card says why', async ({ page, context, browser }) => {

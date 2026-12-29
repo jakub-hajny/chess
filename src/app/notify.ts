@@ -33,23 +33,27 @@ function subscribed(s: PushSubscription | null) {
   useNotify.setState({ state: sub ? 'on' : Notification.permission === 'denied' ? 'blocked' : 'off', sub })
 }
 
-/** How long to let a browser try: one that can't reach its push service may never give up. */
+/** How long to wait for the browser: the first time can take a while, and one that can't reach its push service may never answer. */
 const SUBSCRIBE_MS = 30_000
-let tries = 0
+class NoAnswer extends Error {}
+/** What the browser has been asked, until it answers. */
+let asked: Promise<PushSubscription> | null = null
 
+/**
+ * Asks the browser for a subscription, once: a player who tries again waits for
+ * the same answer. Asked twice, Chrome makes two, and nothing sent to the one
+ * it finishes first ever arrives.
+ */
 function subscribe(worker: ServiceWorkerRegistration, key: string): Promise<PushSubscription> {
-  const mine = ++tries
+  asked ??= worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).finally(() => (asked = null))
+  const answer = asked
   return new Promise((resolve, reject) => {
-    let late = false
-    setTimeout(() => {
-      late = true
-      reject(new Error('No answer from the push service'))
+    const late = setTimeout(() => {
+      reject(new NoAnswer())
+      // If it answers after all, they come on then, unless the player has tried again and they're about to.
+      answer.then(() => void (useNotify.getState().turning ?? turnOn()), () => {})
     }, SUBSCRIBE_MS)
-    worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).then(s => {
-      if (!late) resolve(s)
-      // The player has been told it didn't work, so it mustn't after all, unless they're trying again.
-      else if (mine === tries) void s.unsubscribe()
-    }, reject)
+    answer.then(resolve, reject).finally(() => clearTimeout(late))
   })
 }
 
@@ -81,6 +85,7 @@ async function check() {
 /** What to tell the player when they can't be turned on. */
 function whyNot(e: unknown): string {
   if (e instanceof ApiError) return e.message
+  if (e instanceof NoAnswer) return 'Your browser hasn’t answered yet. If it does, notifications will come on by themselves.'
   // Brave turns every site away until this is changed.
   if ('brave' in navigator && e instanceof DOMException && e.name === 'AbortError') {
     return 'Brave has this off by default. In its settings, under Privacy and security, turn on “Use Google services for push messaging”. Then restart Brave and try again.'
