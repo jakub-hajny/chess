@@ -27,6 +27,13 @@ export function amount(ms: number): string {
   return parts.join(' ') || '0 s'
 }
 
+/** Roughly how long is left to wait: "23 h", "5 min", or in the last minute "40 s". */
+export function waitText(ms: number): string {
+  if (ms > 3600_000) return `${Math.ceil(ms / 3600_000)} h`
+  if (ms > 60_000) return `${Math.ceil(ms / 60_000)} min`
+  return `${Math.ceil(ms / 1000)} s`
+}
+
 /** Minutes, as short as they go: 5, 2.5, or 30s under a minute. */
 const mins = (ms: number) => (ms < 60_000 ? `${ms / 1000}s` : String(Math.round((ms / 60_000) * 100) / 100))
 

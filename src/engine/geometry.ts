@@ -611,6 +611,8 @@ export function geometry(mode: Mode): Geometry {
 /** The players of a mode, in turn order. */
 export const colorsOf = (mode: Mode): Color[] => geometry(mode).colors
 export const colorName = (mode: Mode, c: Color): string => geometry(mode).names[c] ?? COLOR_NAMES[c]
+/** Players' color names, joined: "Red & Yellow". */
+export const listNames = (mode: Mode, cs: Color[]): string => cs.map(c => colorName(mode, c)).join(' & ')
 
 export function squareName(s: number, mode: Mode = 'ffa'): string {
   return geometry(mode).name[s] ?? '?'

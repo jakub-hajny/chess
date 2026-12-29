@@ -1,8 +1,5 @@
 // Words and places shared by the room and the analysis page.
-import { type Color, type Mode, colorName, twoPlayer } from '../engine/index.ts'
-
-/** Players' color names, joined: "Red & Yellow". */
-export const listNames = (mode: Mode, cs: Color[]) => cs.map(c => colorName(mode, c)).join(' & ')
+import { type Mode, listNames, twoPlayer } from '../engine/index.ts'
 
 export const BOARD_LABEL: Record<Mode, string> = {
   ffa: 'Four-player chess board', teams: 'Four-player chess board', duel: 'Chess board', tri: 'Six-sided board for three players',

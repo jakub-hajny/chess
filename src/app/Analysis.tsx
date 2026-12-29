@@ -6,7 +6,7 @@ import {
 import { type Action, DECIDED, sameAction } from '../ai/search.ts'
 import {
   type Color, type GameState, type Mode, type Promo, type Snapshot, PROMOS,
-  applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, scored, spawnPiece, statesOf, toPgn, toSan, twoPlayer,
+  applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, listNames, replay, scored, spawnPiece, statesOf, toPgn, toSan, twoPlayer,
 } from '../engine/index.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
@@ -17,7 +17,7 @@ import { EvalGraph } from './EvalGraph.tsx'
 import { HistoryNav, MoveLabel, MoveTable } from './History.tsx'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
-import { BOARD_LABEL, MODE_LINE, listNames, placeOf } from './layout.ts'
+import { BOARD_LABEL, MODE_LINE, placeOf } from './layout.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 /** A position reached by trying moves, shown the way the board shows a moment of the game. */

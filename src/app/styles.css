@@ -236,6 +236,12 @@ button, a, [role='radio'] { touch-action: manipulation; }
   margin-inline-end: 0.45em; vertical-align: 0.05em;
 }
 .actions .primary, .actions .secondary, .panel > .primary { width: 100%; }
+/* A rematch puts a new game's buttons where the old ones were: a double click on "Rematch" mustn't offer a draw as well. */
+.actions { animation: settle 0.5s; }
+@keyframes settle { from, to { pointer-events: none; } }
+.asking:empty { display: none; }
+/* The running score between the players at the board. */
+.standing { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .invite { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .invite input { font-size: 14px; color: var(--muted); }
 
@@ -351,6 +357,9 @@ textarea.pgn {
 .clock-setup .setup h3 { margin: 6px 0 0; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
 .check input { width: 20px; height: 20px; min-height: 0; accent-color: var(--accent); }
+/* The rows are tall enough to tap, and need no more room between them. */
+.alerts { gap: 0; }
+.alerts .muted { margin-top: 4px; }
 .clock-page {
   height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; padding: 8px;
   user-select: none; -webkit-user-select: none;

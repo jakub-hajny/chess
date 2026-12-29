@@ -8,31 +8,32 @@
 // while the server stays within its CPU allowance.
 import { type Color, type GameState, RATING_FLOOR, type Rated, type Result, START_RATING, colorsOf, isMode, rate } from '../src/engine/index.ts'
 import {
-  ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type LeaderboardEntry, type Level, type Me, type Profile, type SavedGame,
+  ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type LeaderboardEntry, type Level, type Me, type Profile, type PushSub, type SavedGame,
   type SavedPlayer,
 } from '../src/protocol.ts'
-import { hex, sha256 } from './hash.ts'
+import { base64url, hex, sha256 } from './hash.ts'
 import type { Env } from './index.ts'
 import { NEW_ACCOUNTS, PASSWORDS, SIGN_INS, count, forget, minutes, waitFor } from './limits.ts'
+import { isPushSub, publicKey } from './push.ts'
 
 const SESSION_MS = 180 * 24 * 3600_000
 const PAGE = 30
 const MAX_BODY = 4096
 const HISTORY = 200
 const LEADERBOARD = 100
+/** A player's notifications go to at most this many of their devices, the ones signed in last. */
+const DEVICES = 10
 
 export interface User {
   id: string
   name: string
+  /** They have notifications turned on, on this device or another. */
+  reachable: boolean
 }
 
 // --- small helpers ---
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n))
-
-function base64url(b: Uint8Array): string {
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
 
 /** Compares two hashes without giving away, by timing, how much of them matched. */
 function sameHash(a: string, b: string): boolean {
@@ -87,9 +88,11 @@ const bearer = (req: Request) => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers
 /** The signed-in user a session token belongs to, or null if it's unknown or expired. */
 export async function userOf(env: Env, token: unknown): Promise<User | null> {
   if (typeof token !== 'string' || !KEY_RE.test(token)) return null
-  return await env.DB.prepare(
-    'SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ?',
-  ).bind(await sha256(token), Date.now()).first<User>()
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.name, EXISTS (SELECT 1 FROM sessions d WHERE d.user_id = u.id AND d.push IS NOT NULL AND d.expires > ?2) AS reachable
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1 AND s.expires > ?2`,
+  ).bind(await sha256(token), Date.now()).first<{ id: string; name: string; reachable: number }>()
+  return row && { id: row.id, name: row.name, reachable: row.reachable === 1 }
 }
 
 async function signedIn(req: Request, env: Env): Promise<User> {
@@ -104,6 +107,20 @@ async function newSession(env: Env, userId: string): Promise<{ token: string; st
   const stmt = env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
     .bind(await sha256(token), userId, now, now + SESSION_MS)
   return { token, stmt }
+}
+
+// --- notifications ---
+
+/** Where to send a signed-in player's notifications: every device they've turned them on for and are still signed in on. */
+export async function devicesOf(env: Env, userId: string): Promise<PushSub[]> {
+  const rows = await env.DB.prepare('SELECT push FROM sessions WHERE user_id = ? AND push IS NOT NULL AND expires > ? ORDER BY created DESC LIMIT ?')
+    .bind(userId, Date.now(), DEVICES).all<{ push: string }>()
+  return rows.results.map(r => JSON.parse(r.push) as PushSub)
+}
+
+/** Drops a device that no longer takes notifications. */
+export async function forgetDevice(env: Env, userId: string, sub: PushSub) {
+  await env.DB.prepare('UPDATE sessions SET push = NULL WHERE user_id = ? AND push = ?').bind(userId, JSON.stringify(sub)).run()
 }
 
 // --- passwords ---
@@ -347,6 +364,27 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
         env.DB.prepare('UPDATE users SET pass_hash = ?, pass_salt = ? WHERE id = ?').bind(hash, salt, user.id),
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, await sha256(token)),
       ])
+      return new Response(null, { status: 204 })
+    }
+
+    if (route === 'GET /push/key') {
+      const res = json({ key: await publicKey(env) })
+      res.headers.set('Cache-Control', 'public, max-age=86400')
+      return res
+    }
+
+    if (route === 'POST /me/push') {
+      await signedIn(req, env)
+      const { sub } = await body(req)
+      if (!isPushSub(env, sub)) throw new ApiError(400, 'Crossboard doesn’t know this browser’s notification service.')
+      const push = JSON.stringify({ endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth } satisfies PushSub)
+      await env.DB.prepare('UPDATE sessions SET push = ?1 WHERE token_hash = ?2 AND push IS NOT ?1').bind(push, await sha256(bearer(req)!)).run()
+      return new Response(null, { status: 204 })
+    }
+
+    if (route === 'DELETE /me/push') {
+      await signedIn(req, env)
+      await env.DB.prepare('UPDATE sessions SET push = NULL WHERE token_hash = ?').bind(await sha256(bearer(req)!)).run()
       return new Response(null, { status: 204 })
     }
 

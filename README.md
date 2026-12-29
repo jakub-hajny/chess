@@ -14,7 +14,9 @@ Chess and checkers you play online with friends. One player creates a game and s
 
 Games can be timed, with presets from bullet (1 minute a side) to classical, or any time you type in: up to 3 hours a side, and up to a minute added after each move.
 
-Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves.
+Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves. "Rematch" starts another game with the same settings as soon as everyone has pressed it, with sides swapped, or with three or four players everyone one seat further round. The room keeps a running score ("Ana 3 – 2 Ben") for as long as the same players stay at the board.
+
+A sound and the browser tab's title say when it's your move, and a notification can tell you while the page is closed. So a game with no clock can go on for days, with the players never there at the same time.
 
 For people playing in the same room there are two more pages, which need no game server and keep their state in the browser:
 
@@ -38,6 +40,20 @@ A seat is tied to a random token kept in the browser's localStorage, so a player
 
 A connection can die without closing, as a phone's does when it loses its signal. So the page sends a small ping every 4 seconds, which Cloudflare answers without waking the game. After 4 seconds without an answer, the page connects again, and sends its last move again if that didn't get through. The server counts a page as gone after 90 seconds without a ping; a tab in the background sends one only about once a minute.
 
+### Sound and notifications
+
+What's worth telling a player, and in which words, is decided in `src/alerts.ts`, which the page and the server share: everyone's here, your move, an offer to end the game, the result, and someone wanting a rematch. Each is told once. While the page is open, it plays a sound and changes the tab's title (`src/app/attention.ts`).
+
+Notifications are Web Push, turned on for each device in a game or on your profile. The browser subscribes with its maker's push service (Google, Apple, Mozilla or Microsoft), and the game server sends through that (`server/push.ts`). Turning them on puts one up at once: a device's own settings can block what the browser allows, which a page can't find out, but the player can see.
+
+- **Who gets one:** a player with no page they're looking at. A page counts as looked at while it's on screen and has been touched in the last 5 minutes. If news came up on a page that no one had touched for a while before it went off the screen, or whose connection then turned out to be dead, a notification follows after all. Each is held back for a second and a half, in case a premove answers it.
+- **Where to:** a guest's notifications go with their seat in the room. A signed-in player's are kept with their sign-in session in the database, and cover all their games, on every device that has them on, until they sign out there.
+- **Privacy:** the text is encrypted for the one browser it's meant for (RFC 8291). The push service sees which site is sending and when, but not the text, the players or the game.
+- **The server's key:** requests are signed with a key that the server makes itself the first time it needs one, and keeps in the `keys` table. A browser takes only what's signed with the key it subscribed with. If the key is ever lost, the server makes a new one, and each browser subscribes again the next time it opens the site.
+- **Time to come back:** when a player is gone on their own turn, the others can remove them after a minute. In a game with no clock, someone who gets notifications has a day.
+- **Brave** has push messages off by default. The card then says which of its settings turns them on.
+- **iPhone and iPad:** notifications only work once the site has been added to the home screen (iOS 16.4 or later). That app keeps its own data, apart from Safari's, so signing in is what brings your seat along.
+
 ### Accounts
 
 Anyone can play as a guest. With an account (a name and a password, no email), you play under your account name and your finished games are kept on your profile at `/u/NAME`, each at its own lasting link `/game/ID` with the analysis.
@@ -51,7 +67,7 @@ Anyone can play as a guest. With an account (a name and a password, no email), y
 
 ### Ratings
 
-One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again. The rules are in `src/engine/rating.ts`.
+One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again (unless there's no clock and they get notifications). The rules are in `src/engine/rating.ts`.
 
 - Everyone starts at 200 (`START_RATING`), and no rating goes below 100. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
 - **1v1:** ordinary Elo.
@@ -81,11 +97,11 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, lose their connection and try out accounts, with a database of their own in `.wrangler/e2e`. It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed.
 
 ## Deploy
 
-You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/` or `src/engine/` changes, and `npm run db:migrate` first whenever `migrations/` gains a file.
+You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/`, `src/engine/`, `src/alerts.ts` or `src/protocol.ts` changes, and `npm run db:migrate` before it whenever `migrations/` gains a file.
 
 A new version of the page replaces the files of the one before. A page left open since then reloads itself when it needs a part it hadn't loaded yet (`src/app/update.ts`).
 

@@ -25,7 +25,7 @@ export interface Premove {
 /** A message that plays a turn. */
 type Play = Extract<ClientMsg, { t: 'move' | 'spawn' }>
 
-interface RoomStore {
+export interface RoomStore {
   code: string | null
   conn: Conn
   room: RoomView | null
@@ -111,6 +111,7 @@ let wanted: string | null = null
 let ws: WebSocket | null = null
 /** The server has said whose connection this is. Until it has, it can't take this player's moves. */
 let known = false
+export const seatKnown = () => known
 let retries = 0
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let errorTimer: ReturnType<typeof setTimeout> | undefined
@@ -179,8 +180,34 @@ function keepWatch(heard: () => boolean) {
     last = now
     if (heard() ? answers && waiting && now - waiting > ANSWER_MS : now - opened > OPEN_MS) renew()
     else if (now - asked >= ASK_MS) ask()
+    look()
   }, TICK_MS)
 }
+
+// The server leaves what's new to a page the player is looking at, and sends a
+// notification otherwise. So the page tells it when they stop looking, and
+// when they're back.
+
+/** A page that hasn't been touched for this long may be on screen with no one there. */
+const ALONE_MS = 5 * 60_000
+let touched = Date.now()
+/** Whether they were looking when the server was last told. */
+let looked = true
+
+export const looking = () => document.visibilityState === 'visible' && Date.now() - touched < ALONE_MS
+const idle = () => (looked ? {} : { idle: Date.now() - touched })
+
+function look() {
+  if (looking() === looked || ws?.readyState !== WebSocket.OPEN) return
+  looked = !looked
+  ws.send(JSON.stringify({ t: 'look', ...idle() } satisfies ClientMsg))
+}
+
+function touch() {
+  touched = Date.now()
+  look()
+}
+for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(e, touch, { capture: true, passive: true })
 
 /** Gives up on a dead connection for a new one. */
 function renew() {
@@ -203,12 +230,15 @@ function open(code: string) {
   ws = sock
   known = false
   let heard = false
+  /** A new seat in the room, to be taken along with the room's next update: a rematch swaps sides, and the old game shouldn't flash up from the other one. */
+  let moved: { seat: Color | null } | null = null
   keepWatch(() => heard)
   sock.onopen = () => {
     if (ws !== sock) return
     retries = 0
+    looked = looking()
     sock.send(JSON.stringify({
-      t: 'hello', token: store.get('seat:' + code) ?? undefined, session: store.get('session') ?? undefined,
+      t: 'hello', token: store.get('seat:' + code) ?? undefined, session: store.get('session') ?? undefined, ...idle(),
     } satisfies ClientMsg))
     ask()
   }
@@ -222,7 +252,8 @@ function open(code: string) {
     const m = JSON.parse(e.data as string) as ServerMsg
     if (m.t === 'state') {
       heard = true
-      useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now() })
+      useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now(), ...moved })
+      moved = null
       // The turn it was for is over: the move arrived, or came too late.
       if (!m.room.game || m.room.game.result || turnKey(m.room) !== unsentFor) useRoom.setState({ unsent: null })
       if (known) playPremove()
@@ -230,9 +261,12 @@ function open(code: string) {
       if (bots || m.room.botRunner !== null) void loadBots().then(b => b.runBots(), reloadIfUpdated)
     } else if (m.t === 'you') {
       store.set('seat:' + code, m.token)
-      useRoom.setState({ seat: m.seat })
-      if (known) return
+      if (known) {
+        moved = { seat: m.seat }
+        return
+      }
       known = true
+      useRoom.setState({ seat: m.seat })
       // What was sent just before the last connection died may never have arrived.
       const { unsent } = useRoom.getState()
       if (unsent && m.seat !== null) play(unsent)
@@ -297,6 +331,9 @@ function wake() {
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') wake()
+  if (document.visibilityState === 'visible') {
+    touch()
+    wake()
+  } else look()
 })
 addEventListener('online', wake)

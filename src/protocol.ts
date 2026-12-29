@@ -22,8 +22,12 @@ export interface SeatView {
   online: boolean
   /** When the player's last connection dropped (server time), if they're offline. */
   awaySince: number | null
-  /** In a rated game's lobby: they've said they're ready to start. */
+  /** In a rated game's lobby, or once a game is over: they've said they're ready for the next one. */
   ready?: boolean
+  /** They get a notification when they're needed, so a game with no clock can wait for them. */
+  reachable?: boolean
+  /** Games won against the others at the board, a draw counting half. Absent until these players have finished one together. */
+  points?: number
 }
 
 export interface RoomView {
@@ -36,6 +40,8 @@ export interface RoomView {
   /** Spawn costs for the next free-for-all game, or null for no spawning. */
   spawn: SpawnCosts | null
   phase: 'lobby' | 'playing'
+  /** How many games have been started here: tells one game from the next. */
+  round: number
   seats: (SeatView | null)[]
   /** The game in progress or just finished; null in the lobby. */
   game: GameState | null
@@ -56,9 +62,16 @@ export interface RoomView {
   ratings: [number, number][] | null
 }
 
+/** Where to send a browser's notifications, and the keys to encrypt them with. */
+export interface PushSub {
+  endpoint: string
+  p256dh: string
+  auth: string
+}
+
 export type ClientMsg =
-  // token: this browser's seat in the room. session: who is signed in, if anyone.
-  | { t: 'hello'; token?: string; session?: string }
+  // token: this browser's seat in the room. session: who is signed in, if anyone. idle: as in `look`.
+  | { t: 'hello'; token?: string; session?: string; idle?: number }
   | { t: 'sit'; seat: Color; name: string }
   | { t: 'stand' }
   | { t: 'mode'; mode: Mode }
@@ -76,9 +89,20 @@ export type ClientMsg =
   | { t: 'agree'; on: boolean; as?: Color }
   | { t: 'claim' }
   | { t: 'remove'; seat: Color }
+  /** Once a game is over: ready for another with the same players and settings (or, with `on: false`, not after all). It starts once everyone is, with sides swapped. */
+  | { t: 'again'; on?: boolean }
+  /** Once a game is over: back to the lobby, to change the settings or the players. */
   | { t: 'rematch' }
   | { t: 'rated'; on: boolean }
   | { t: 'variant'; variant: Variant }
+  /**
+   * The player has come to look at the page, and needs no notifications for
+   * now. Or, with `idle`, they aren't looking any more: it's off the screen, or
+   * no one has touched it for a while. `idle` is how long ago they last did (ms).
+   */
+  | { t: 'look'; idle?: number }
+  /** Where a guest's notifications go. Null if they're off, or go with the account of someone signed in: the server looks there again. */
+  | { t: 'notify'; sub: PushSub | null }
 
 export type ServerMsg =
   | { t: 'state'; room: RoomView }
@@ -93,8 +117,11 @@ export type ServerMsg =
 export const PING = 'ping'
 export const PONG = 'pong'
 
-/** How long a player must be offline on their own turn before the others can remove them. */
+/** How long a player must be offline on their own turn before the others can remove them... */
 export const AWAY_LIMIT_MS = 60_000
+/** ...and in a game with no clock, if they get a notification when it's their turn. */
+export const REACHABLE_LIMIT_MS = 24 * 3600_000
+export const awayLimit = (clock: Clock | null, seat: { reachable?: boolean }) => (!clock && seat.reachable ? REACHABLE_LIMIT_MS : AWAY_LIMIT_MS)
 export const NAME_MAX = 20
 
 const minutes = (base: number, inc: number): Clock => ({ base: base * 60_000, inc: inc * 1000 })

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { App } from './app/App.tsx'
 import './app/styles.css'
 
+// The site can be put on a home screen, which an iPhone needs for notifications. That's no reason for Chrome to pop up asking.
+addEventListener('beforeinstallprompt', e => e.preventDefault())
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

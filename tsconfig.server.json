@@ -17,6 +17,6 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["server", "src/engine", "src/protocol.ts"],
+  "include": ["server", "src/engine", "src/protocol.ts", "src/alerts.ts"],
   "exclude": ["src/engine/**/*.test.ts"]
 }

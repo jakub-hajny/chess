@@ -3,7 +3,7 @@
 // name), and only the result goes to the server. The session token is kept in
 // localStorage and sent with each request, and to rooms when joining.
 import { create } from 'zustand'
-import { ACCOUNT_NAME_RE, type LeaderboardEntry, type Me, PASSWORD_MIN, type Profile, type SavedGame } from '../protocol.ts'
+import { ACCOUNT_NAME_RE, type LeaderboardEntry, type Me, PASSWORD_MIN, type Profile, type PushSub, type SavedGame } from '../protocol.ts'
 import { HTTP, reconnect, store } from './net.ts'
 
 const ROUNDS = 300_000
@@ -16,7 +16,7 @@ interface AccountStore {
 
 export const useAccount = create<AccountStore>(() => ({ me: null, checked: !store.get('session') }))
 
-const base64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+export const base64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
 /** The key the server sees in place of the password. */
 export async function stretch(name: string, password: string): Promise<string> {
@@ -104,6 +104,14 @@ export const loadProfile = (name: string, before?: number) =>
   api<Profile>('GET', `/users/${encodeURIComponent(name)}${before ? `?before=${before}` : ''}`)
 
 export const loadSavedGame = (id: string) => api<SavedGame>('GET', `/games/${id}`)
+
+/** The key the server signs notifications with: a browser takes only those from whoever it subscribed to. */
+export const loadPushKey = async () => (await api<{ key: string }>('GET', '/push/key')).key
+
+/** Has the account's notifications sent to this browser too, for as long as it's signed in. */
+export const savePush = (sub: PushSub) => api<void>('POST', '/me/push', { sub })
+
+export const dropPush = () => api<void>('DELETE', '/me/push')
 
 export const loadLeaderboard = async () => (await api<{ players: LeaderboardEntry[] }>('GET', '/leaderboard')).players
 

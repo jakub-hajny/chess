@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { headline, modeOf, people, score, who } from '../alerts.ts'
 import {
-  type Board as BoardT, type CheckersMove, type Color, type GameState, type Mode, type Promo, type Snapshot, type Variant, PROMOS,
+  type Board as BoardT, type CheckersMove, type Color, type GameState, type Promo, type Snapshot, type Variant, PROMOS,
   canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, geometry, inCheck, isCheckers, kingSquare, legalMovesFrom, partner,
   premoveTargets, ratable, replay, scored, spawnSquares, squareName, twoPlayer,
 } from '../engine/index.ts'
-import { AWAY_LIMIT_MS, type RoomView } from '../protocol.ts'
+import { type RoomView, awayLimit } from '../protocol.ts'
 import { AccountButton, AccountMark } from './Account.tsx'
 import { useAccount } from './account.ts'
+import { AlertCard } from './AlertCard.tsx'
+import { watchRoom } from './attention.ts'
 import { BoardOf, ViewBar } from './Board3D.tsx'
 import { useBoardView } from './boardView.ts'
 import { BotIcon, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { storeGame } from './analysisStore.ts'
-import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, listNames, placeOf, signedChange } from './layout.ts'
+import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, placeOf, signedChange } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker, VariantPicker } from './Home.tsx'
 import { navigate } from './nav.ts'
@@ -21,7 +24,7 @@ import { connect, disconnect, play, send, setName, setPremove, showError, useRoo
 import { PieceIcon } from './pieces.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
-import { clockLong } from './time.ts'
+import { clockLong, waitText } from './time.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 function useNow(ticking: boolean) {
@@ -36,19 +39,21 @@ function useNow(ticking: boolean) {
   return now
 }
 
-/** The mode being played, or about to be. */
-const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
 /** Chess or checkers: the game being played, or about to be. */
 const variantOf = (room: RoomView): Variant => (room.game ? (isCheckers(room.game) ? 'checkers' : 'chess') : room.variant)
 
 /** Checkers moves that start along a path picked so far and go further. */
 const movesAlong = (moves: CheckersMove[], path: number[]) =>
   moves.filter(m => m.path.length > path.length && path.every((s, i) => m.path[i] === s))
-const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
+
 export function Room({ code }: { code: string }) {
   useEffect(() => {
+    const unwatch = watchRoom(code)
     connect(code)
-    return disconnect
+    return () => {
+      disconnect()
+      unwatch()
+    }
   }, [code])
 
   const { conn, room, seat, error, premove, unsent } = useRoom()
@@ -59,16 +64,17 @@ export function Room({ code }: { code: string }) {
   const nameInput = useRef<HTMLInputElement>(null)
   const game = room?.phase === 'playing' ? room.game : null
 
-  // On a phone the lobby's settings are below the board: when the game starts, back up to the board.
+  // On a phone the lobby's settings and the rematch button are below the board: when a game starts, back up to the board.
   const phase = room?.phase
+  const round = room?.round
   useEffect(() => {
     if (phase === 'playing' && matchMedia('(max-width: 899px)').matches) scrollTo({ top: 0, behavior: 'smooth' })
-  }, [phase])
+  }, [phase, round])
 
   // A promotion or spawn pick only holds for the position it was made in: any new move clears it.
   // A selected piece stays selected until you move, so you can pick one while others play.
-  const position = `${room?.phase}:${game?.history.length}:${game?.turn}:${!!game?.result}`
-  const yourMoves = `${room?.phase}:${!!game?.result}:${seat === null ? '' : game?.lastMoved[seat]}`
+  const position = `${round}:${room?.phase}:${game?.history.length}:${game?.turn}:${!!game?.result}`
+  const yourMoves = `${round}:${room?.phase}:${!!game?.result}:${seat === null ? '' : game?.lastMoved[seat]}`
   // In checkers, `hops` are the squares picked so far for a capture of several jumps.
   const [pick, setPick] = useState<{
     at: string; mine: string; s: number | null; promo: { from: number; to: number } | null; spawn: Promo | null; hops: number[]
@@ -86,6 +92,12 @@ export function Room({ code }: { code: string }) {
   const snaps = useMemo(() => (game ? replay(game) : null), [game])
   const total = game?.history.length ?? 0
   const [view, setView] = useState<number | null>(null)
+  // Every game starts out live, a rematch too.
+  const [viewing, setViewing] = useState(round)
+  if (viewing !== round) {
+    setViewing(round)
+    setView(null)
+  }
   if (!game && view !== null) setView(null)
   // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
   const [look, setLook] = useBoardView()
@@ -311,7 +323,7 @@ export function Room({ code }: { code: string }) {
           {room.phase === 'lobby'
             ? <Lobby room={room} seat={seat} name={name} nameInput={nameInput} />
             : (
-              <GamePanel room={room} game={room.game!} seat={seat} at={at} onGo={go}
+              <GamePanel key={room.round} room={room} game={room.game!} seat={seat} at={at} onGo={go}
                 shop={game?.spawn && seat !== null && game.active[seat] && !game.result && (
                   <SpawnShop spawn={game.spawn} color={seat} score={game.scores[seat]} canAct={myTurn} squares={spawnAt.length}
                     picked={spawning} onPick={setSpawning} />
@@ -363,7 +375,8 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   const out = game && snap && !snap.active[color] ? game.out[color] : null
   const toMove = snap?.turn === color
   const timed = !!game?.clock
-  let status = s.online ? (s.ready ? 'Ready' : '') : s.bot ? 'Waiting' : 'Offline'
+  const offline = s.reachable ? 'Away' : 'Offline'
+  let status = s.online ? (s.ready && room.phase === 'lobby' ? 'Ready' : '') : s.bot ? 'Waiting' : offline
   if (game && snap) {
     if (out) status = OUT_SHORT[out.reason]
     else if (toMove && snap.checked.includes(kingSquare(snap.board, color))) status = 'In check'
@@ -376,7 +389,7 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
   return (
     <div className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={style}>
       <span className="pcolor">
-        {s.bot ? <BotIcon /> : <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : 'Offline'} />}
+        {s.bot ? <BotIcon /> : <i className={s.online ? 'dot on' : 'dot'} title={s.online ? 'Connected' : offline} />}
         <span className={`pclabel${seat === color ? ' me' : ''}`} title={name}>{seat === color ? 'You' : name}</span>
         {/* Corner cards have no room beside the name: the rating goes up here, in place of the account mark. */}
         {!strip && rating}
@@ -402,6 +415,7 @@ function Plate({ room, game, snap, now, color, place, seat, onSit }: {
 function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | null; name: string; nameInput: React.RefObject<HTMLInputElement | null> }) {
   const n = colorsOf(room.mode).length
   const filled = room.seats.slice(0, n).filter(Boolean).length
+  const standing = score(room, seat)
   const [copied, setCopied] = useState(false)
   const link = `${location.origin}/g/${room.code}`
 
@@ -424,7 +438,8 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
   return (
     <>
       <div className="card">
-        <h2>{filled === n ? 'Everyone’s here' : `Waiting for players: ${filled} of ${n}`}</h2>
+        <h2>{headline(room, seat)}</h2>
+        {standing && <p className="standing">{standing}</p>}
         {me ? (
           <p>You play as <strong>{me.name}</strong>.{checkers ? '' : ' Your finished games are kept on your profile.'}</p>
         ) : (
@@ -454,6 +469,8 @@ function Lobby({ room, seat, name, nameInput }: { room: RoomView; seat: Color | 
         </div>
         <p className="muted">Or tell them the code <strong className="code">{room.code}</strong></p>
       </div>
+
+      {seat !== null && <AlertCard room={room} />}
 
       <div className="card">
         <h3>Game</h3>
@@ -561,39 +578,31 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
   const skew = useRoom(s => s.skew)
   const serverNow = useNow(!!away) + skew
   const waited = away ? serverNow - Math.max(turnSeat.awaySince ?? 0, room.turnSince ?? 0) : 0
-  const left = Math.ceil((AWAY_LIMIT_MS - waited) / 1000)
+  const left = away ? awayLimit(game.clock, turnSeat) - waited : 0
   const inGame = seat !== null && game.active[seat] && !game.result
   const mode = game.mode
   const checkers = isCheckers(game)
   const agreed = colorsOf(mode).filter(c => game.active[c] && game.agreed[c]).length
   const stillIn = colorsOf(mode).filter(c => game.active[c]).length
 
-  let headline: string
   let detail = ''
-  if (game.result) {
-    const w = game.result.winners
-    if (!w.length) headline = 'Draw'
-    else if (game.mode === 'teams') headline = `${listNames(mode, w)} win`
-    else if (w.length === 1) headline = `${who(room, w[0])} wins`
-    else headline = `Tie: ${w.map(c => who(room, c)).join(', ')}`
-    if (seat !== null && w.includes(seat)) headline = w.length > 1 && scored(mode) ? 'You share the win' : 'You win!'
-    detail = game.result.reason
-  } else if (seat !== null && game.turn === seat) {
-    headline = 'Your move'
+  if (game.result) detail = game.result.reason
+  else if (seat !== null && game.turn === seat) {
     if (checkers) {
       if (checkersMoves(game, seat)[0]?.takes.length) detail = 'You must take.'
     } else if (inCheck(game, seat)) detail = 'You’re in check.'
   } else {
-    headline = `${who(room, game.turn)} to move`
     detail = colorName(mode, game.turn)
     if (seat !== null && !game.active[seat]) detail += ' · you’re out, watching the rest'
   }
+  const standing = score(room, seat)
 
   return (
     <>
       <div className="card status" style={{ '--pc': game.result ? 'var(--ink)' : accentOf(mode, game.turn) } as React.CSSProperties}>
-        <h2>{headline}</h2>
+        <h2>{headline(room, seat)}</h2>
         {detail && <p>{detail}</p>}
+        {standing && <p className="standing">{standing}</p>}
         {premove && premoved && seat !== null && (
           <p className="premove-note">
             <PieceIcon t={premoved.t} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={20} />
@@ -629,9 +638,9 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
 
       {away && game.active[game.turn] && (
         <div className="card">
-          <p>{who(room, game.turn)} is offline.</p>
+          <p>{who(room, game.turn)} is {turnSeat.reachable ? 'away, but gets a notification when it’s their move' : 'offline'}.</p>
           {left > 0
-            ? <p className="muted">If they’re not back, you can remove them in {left} s.</p>
+            ? <p className="muted">If they’re not back, you can remove them in {waitText(left)}.</p>
             : seat !== null && <button className="secondary" onClick={() => send({ t: 'remove', seat: game.turn })}>Remove {who(room, game.turn)}</button>}
         </div>
       )}
@@ -656,6 +665,8 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
         </div>
       )}
 
+      {game.result && <AfterGame room={room} game={game} seat={seat} />}
+
       {game.result && room.unsaved && (
         <p className="saved-note" role="status">
           This game isn’t saved yet: the database isn’t answering. The server is keeping it and will save it as soon as it can{room.rated && ', ratings and all'}.
@@ -669,19 +680,48 @@ function GamePanel({ room, game, seat, at, onGo, shop }: {
         </p>
       )}
 
-      {game.result && !checkers && (
-        <button className={seat === null ? 'primary' : 'secondary'} onClick={() => {
-          storeGame({ game, names: colorsOf(mode).map(c => who(room, c)), code: room.code, seat })
-          navigate('/analysis')
-        }}>Analyse this game</button>
-      )}
-
-      {game.result && seat !== null && (
-        <button className="primary" onClick={() => send({ t: 'rematch' })}>Back to the lobby for a rematch</button>
-      )}
-
       <MoveTable game={game} names={c => who(room, c)} at={at} onGo={onGo} />
+
+      {seat !== null && <AlertCard room={room} />}
     </>
+  )
+}
+
+/** Once a game is over: play again, look back at it, or change the game or the players. */
+function AfterGame({ room, game, seat }: { room: RoomView; game: GameState; seat: Color | null }) {
+  const { mode } = game
+  const analyse = !isCheckers(game) && (
+    <button className={seat === null ? 'primary' : 'secondary'} onClick={() => {
+      storeGame({ game, names: colorsOf(mode).map(c => who(room, c)), code: room.code, seat })
+      navigate('/analysis')
+    }}>Analyse this game</button>
+  )
+  if (seat === null) return analyse || null
+
+  const others = colorsOf(mode).filter(c => c !== seat && room.seats[c] && !room.seats[c].bot)
+  const ready = !!room.seats[seat]?.ready
+  const asking = others.filter(c => room.seats[c]!.ready)
+  const waiting = others.filter(c => !room.seats[c]!.ready)
+  const away = waiting.filter(c => !room.seats[c]!.online)
+  const gone = away.filter(c => !room.seats[c]!.reachable)
+  return (
+    <div className="card actions">
+      {/* Read out when it changes: someone asks for a rematch, or the wait gets shorter. */}
+      <div role="status" className="asking">
+        {!ready && asking.length > 0 && <p><strong>{people(room, asking)} {asking.length > 1 ? 'want' : 'wants'} a rematch.</strong></p>}
+        {ready && <p>Waiting for {people(room, waiting)}. <button className="link" onClick={() => send({ t: 'again', on: false })}>Cancel</button></p>}
+      </div>
+      {!ready && <button className="primary" onClick={() => send({ t: 'again' })}>Rematch</button>}
+      <p className="muted">
+        {gone.length
+          ? `${people(room, gone)} ${gone.length > 1 ? 'have' : 'has'} left. To play with someone else, go back to the lobby.`
+          : away.length
+          ? `${people(room, away)} ${away.length > 1 ? 'are' : 'is'} away, but will get a notification.`
+          : `The same game${room.rated ? ', rated again' : ''}, ${twoPlayer(mode) ? 'with sides swapped' : 'with everyone one seat further round'}.`}
+      </p>
+      {analyse}
+      <button className="secondary" onClick={() => send({ t: 'rematch' })}>Back to the lobby</button>
+    </div>
   )
 }
 

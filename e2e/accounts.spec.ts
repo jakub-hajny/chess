@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { type APIRequestContext, type Browser, type Page, expect, test } from '@playwright/test'
-import { START_RATING, parseSquare } from '../src/engine/index.ts'
+import { type Color, START_RATING, parseSquare } from '../src/engine/index.ts'
 import { DATABASE, GAME_SERVER } from '../playwright.config.ts'
+import { api, caller, newRoom } from './helpers.ts'
 
 const API = `http://localhost:${GAME_SERVER}`
 const PASSWORD = 'e2e-only-password-1'
@@ -350,7 +351,7 @@ test('ratings: a rated game that ends while the database is down still counts, r
   await expect(a.getByRole('list', { name: 'Rating changes' })).toHaveCount(0)
 
   // On to the next game before it's saved.
-  await a.getByRole('button', { name: 'Back to the lobby for a rematch' }).click()
+  await a.getByRole('button', { name: 'Back to the lobby' }).click()
   await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText(`${START_RATING}?`)
   sql(`DROP TRIGGER ${trigger}`)
   await expect(a.locator('.plate.strip:not(.top) .prating')).toHaveText(`${WINNER}?`, { timeout: 45_000 })
@@ -358,4 +359,47 @@ test('ratings: a rated game that ends while the database is down still counts, r
   await a.goto(`/u/${black}`)
   await expect(a.locator('.stats')).toContainText('Won, drawn, lost0 / 0 / 1')
   await expect(a.locator('.game-list li')).toHaveCount(1)
+})
+
+test('ratings: a rated rematch is rated again, from the new ratings', async () => {
+  const names = [uniqueName('ana'), uniqueName('ben')]
+  const code = await newRoom('duel')
+  const players = []
+  for (const [i, name] of names.entries()) {
+    const session = (await api('POST', '/auth/signup', undefined, { name, key: String(i).repeat(43) })).body!.token as string
+    const p = await caller(code, { session })
+    p.send({ t: 'sit', seat: i as Color, name: '' })
+    players.push(p)
+  }
+  const [ana, ben] = players
+  await expect.poll(() => ana.room().seats[1]?.name).toBe(names[1])
+  ana.send({ t: 'rated', on: true })
+  await expect.poll(() => ben.room().rated).toBe(true)
+  for (const p of players) p.send({ t: 'start' })
+  await expect.poll(() => ana.room().phase).toBe('playing')
+  ben.send({ t: 'resign' })
+  await expect.poll(() => ana.room().ratings).toEqual([[START_RATING, WINNER], [START_RATING, LOSER]])
+  const first = ana.room().saved
+
+  // One yes isn't enough to put the other's rating at stake.
+  ana.send({ t: 'again' })
+  await expect.poll(() => ben.room().seats[0]!.ready).toBe(true)
+  expect(ben.room().round).toBe(1)
+  ben.send({ t: 'again' })
+  await expect.poll(() => ana.room().round).toBe(2)
+  expect(ana.room()).toMatchObject({
+    rated: true, phase: 'playing', saved: null, ratings: null,
+    seats: [{ name: names[1], rating: LOSER, points: 0 }, { name: names[0], rating: WINNER, points: 1 }, null, null],
+  })
+  // Ana has Black now, and resigns: beating someone rated higher is worth a little more, 22 points here.
+  ana.send({ t: 'resign' })
+  await expect.poll(() => ana.room().ratings).toEqual([[LOSER, LOSER + 22], [WINNER, WINNER - 22]])
+  expect(ana.room().saved).not.toBe(first)
+  expect(ana.room().seats).toMatchObject([{ rating: LOSER + 22, points: 1 }, { rating: WINNER - 22, points: 1 }, null, null])
+  // Both games are on their profiles, each player with White in one and Black in the other.
+  for (const [i, history] of [[WINNER, WINNER - 22], [LOSER, LOSER + 22]].entries()) {
+    const { body } = await api('GET', `/users/${names[i]}`)
+    expect(body).toMatchObject({ rated: 2, wins: 1, losses: 1, history: history.map(rating => ({ rating })), games: [{ color: 1 - i }, { color: i }] })
+  }
+  for (const p of players) p.close()
 })

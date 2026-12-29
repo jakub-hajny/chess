@@ -1,0 +1,112 @@
+// What there is for a player to know about their game: the line at the top of
+// the room, which is also the browser tab's title, and the moments that call
+// for a sound or a notification. The page and the server share it, so they
+// always agree.
+import { type Color, type Mode, colorName, colorsOf, listNames, scored } from './engine/index.ts'
+import type { RoomView } from './protocol.ts'
+
+/** The mode being played, or about to be. */
+export const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
+/** A player's name, or the color's while the seat is free. */
+export const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
+const list = new Intl.ListFormat('en-GB')
+/** Several players' names: "Ben, Cleo and Dan". */
+export const people = (room: RoomView, cs: Color[]) => list.format(cs.map(c => who(room, c)))
+/** Whether every seat is taken. */
+export const isFull = (room: { mode: Mode; seats: unknown[] }) => colorsOf(room.mode).every(c => room.seats[c])
+
+/** How things stand, in a few words, for a player or (with no seat) someone watching. */
+export function headline(room: RoomView, seat: Color | null): string {
+  const g = room.phase === 'playing' ? room.game : null
+  if (!g) {
+    const seats = colorsOf(room.mode)
+    const filled = seats.filter(c => room.seats[c]).length
+    return filled === seats.length ? 'Everyone’s here' : `Waiting for players: ${filled} of ${seats.length}`
+  }
+  if (!g.result) return g.turn === seat ? 'Your move' : `${who(room, g.turn)} to move`
+  const w = g.result.winners
+  if (seat !== null && w.includes(seat)) return w.length > 1 && scored(g.mode) ? 'You share the win' : 'You win!'
+  if (!w.length) return 'Draw'
+  if (g.mode === 'teams') return `${listNames(g.mode, w)} win`
+  return w.length === 1 ? `${who(room, w[0])} wins` : `Tie: ${w.map(c => who(room, c)).join(', ')}`
+}
+
+/** A number of games won, with a half for a draw: 3, 2½, ½. */
+const games = (n: number) => (n % 1 ? `${Math.floor(n) || ''}½` : String(n))
+
+/**
+ * The running score between the players at the board, the reader's side first:
+ * "Ana 3 – 2 Ben". Null until they've finished a game together.
+ */
+export function score(room: RoomView, seat: Color | null): string | null {
+  const mode = modeOf(room)
+  const points = colorsOf(mode).map(c => room.seats[c]?.points)
+  if (points.some(p => p === undefined)) return null
+  const of = (side: Color[]) => points[side[0]]!
+  const name = (side: Color[]) => side.map(c => who(room, c)).join(' & ')
+  const pairs = mode === 'teams' && points[0] === points[2] && points[1] === points[3]
+  const sides: Color[][] = pairs ? [[0, 2], [1, 3]] : colorsOf(mode).map(c => [c])
+  if (sides.length === 2) {
+    // Seats change with every rematch, so for those watching, whoever is ahead goes first.
+    const flip = seat !== null ? sides[1].includes(seat) : of(sides[1]) > of(sides[0])
+    const [a, b] = flip ? [sides[1], sides[0]] : sides
+    return `${name(a)} ${games(of(a))} – ${games(of(b))} ${name(b)}`
+  }
+  return 'Games won: ' + sides.toSorted((a, b) => of(b) - of(a)).map(s => `${name(s)} ${games(of(s))}`).join(', ')
+}
+
+/** Something a player is needed for, or should hear about. */
+export interface Need {
+  /**
+   * `full`: every seat is taken, so the game can start; news only if one was
+   * free a moment ago. `move`: it's their turn. `offer`: others would end the
+   * game. `over`: it has ended. `again`: others would like a rematch.
+   */
+  kind: 'full' | 'move' | 'offer' | 'over' | 'again'
+  /** The same for as long as it's the same news, so nobody hears it twice. */
+  key: string
+  title: string
+  body: string
+}
+
+/** What a player should know right now, if anything. */
+export function needOf(room: RoomView, seat: Color): Need | null {
+  const me = room.seats[seat]
+  if (!me || me.bot) return null
+  const others = colorsOf(modeOf(room)).filter(c => c !== seat)
+  const persons = others.filter(c => room.seats[c] && !room.seats[c].bot)
+  const g = room.phase === 'playing' ? room.game : null
+  if (!g) {
+    // Someone alone with bots knows when they're done adding them.
+    if (!persons.length || !isFull(room)) return null
+    return {
+      kind: 'full', key: `${room.round}:${others.map(c => who(room, c)).join('|')}`, title: 'Everyone’s here',
+      body: `Your game with ${people(room, others)} can start.`,
+    }
+  }
+  if (g.result) {
+    const asking = persons.filter(c => room.seats[c]!.ready)
+    if (asking.length && !me.ready) {
+      return {
+        kind: 'again', key: String(room.round), title: `${people(room, asking)} ${asking.length > 1 ? 'want' : 'wants'} a rematch`,
+        body: 'Open the game to play again.',
+      }
+    }
+    return { kind: 'over', key: String(room.round), title: headline(room, seat), body: [g.result.reason, score(room, seat)].filter(Boolean).join('\n') }
+  }
+  if (!g.active[seat]) return null
+  const at = `${room.round}:${g.history.length}`
+  const offering = persons.filter(c => g.active[c] && g.agreed[c])
+  if (offering.length && !g.agreed[seat]) {
+    return {
+      kind: 'offer', key: at, title: `${people(room, offering)} ${offering.length > 1 ? 'offer' : 'offers'} ${scored(g.mode) ? 'to end the game' : 'a draw'}`,
+      body: 'Open the game to answer.',
+    }
+  }
+  if (g.turn !== seat) return null
+  const last = g.history.at(-1)
+  return {
+    kind: 'move', key: at, title: 'Your move',
+    body: !last ? 'The game has started.' : last.color === seat ? 'It’s your turn again.' : `${who(room, last.color)} played ${last.text}.`,
+  }
+}

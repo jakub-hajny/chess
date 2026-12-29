@@ -14,6 +14,8 @@ export interface Env {
   ALLOWED_ORIGINS: string
   /** How long a page may be silent before it counts as gone (ms), if not the usual: the browser tests can't wait that long. */
   SILENT_MS?: string
+  /** A stand-in push service to allow besides the real ones, for the browser tests. */
+  PUSH_TEST?: string
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'

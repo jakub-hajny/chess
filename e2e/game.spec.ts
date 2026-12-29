@@ -144,7 +144,7 @@ test('four players join, play, reconnect and finish a game', async ({ browser })
   await expect(red.locator('.history')).toContainText('Dan (Green): resigned')
 
   // Back to the lobby, seats kept.
-  await red.getByRole('button', { name: 'Back to the lobby for a rematch' }).click()
+  await red.getByRole('button', { name: 'Back to the lobby' }).click()
   for (const page of pages) await expect(page.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
 })
 

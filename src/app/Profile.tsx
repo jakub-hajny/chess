@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { type Color, PROVISIONAL_GAMES, START_RATING, colorsOf, partner } from '../engine/index.ts'
 import type { GameSummary, Profile as ProfileData, SavedPlayer } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
+import { NotifySwitch } from './AlertCard.tsx'
 import { changePassword, deleteAccount, loadProfile, problem, signOut, useAccount } from './account.ts'
 import { MODE_TITLE, dateText, signedChange } from './layout.ts'
 import { navigate } from './nav.ts'
@@ -186,6 +187,9 @@ function Settings() {
       </div>
       {ask === 'password' && <PasswordForm onDone={() => setAsk(null)} />}
       {ask === 'delete' && <DeleteForm />}
+      <NotifySwitch label="Send notifications about your games to this device">
+        They come when it’s your move and you aren’t looking at the game.
+      </NotifySwitch>
     </section>
   )
 }
