@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { type Mode, type Variant, checkersSetup, geometry, hasCheckers } from '../engine/index.ts'
+import { type Mode, type Variant, checkersSetup, forTen, geometry, hasCheckers } from '../engine/index.ts'
 import { CODE_RE } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { useAccount } from './account.ts'
@@ -17,6 +17,8 @@ const MODE_CARDS: [Mode, string, string][] = [
   ['duel', '1v1', 'Ordinary chess for two, white against black.'],
   ['tri', '3 players', 'Three armies on a six-sided board, points for captures and mates.'],
   ['hyper', '4D', 'Chess for two on sixteen small boards: pieces move across them as well as along them.'],
+  ['ten', '10 players', 'Ten armies around a long hall, points for captures and mates. The most points after 25 rounds win.'],
+  ['fives', '5v5 teams', 'Ten armies on two sides, light against dark. Each side’s points are added together.'],
 ]
 
 const CHECKERS_CARDS: [Mode, string, string][] = [
@@ -58,6 +60,8 @@ const HERO_BOARD: Record<Mode, string> = {
   duel: 'an ordinary board for two',
   tri: 'three players on a six-sided board',
   hyper: 'a 4D board of sixteen small boards',
+  ten: 'ten players around a long hall',
+  fives: 'ten players around a long hall',
 }
 
 const HERO_LABEL: Record<Mode, string> = {
@@ -66,6 +70,8 @@ const HERO_LABEL: Record<Mode, string> = {
   duel: 'The starting position of an ordinary chess game',
   tri: 'The starting position: three armies on a six-sided board',
   hyper: 'The starting position of 4D chess: four towers of four small boards, in 3D. Drag it to turn it.',
+  ten: 'The starting position: ten armies around a long hall',
+  fives: 'The starting position: ten armies around a long hall, five light and five dark',
 }
 
 export function Home() {
@@ -101,7 +107,7 @@ export function Home() {
       <div className="home-top"><AccountButton /></div>
       <MyGames />
       <section className="hero">
-        <div className={`hero-board${mode === 'hyper' ? ' d3' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
+        <div className={`hero-board${mode === 'hyper' ? ' d3' : forTen(mode) ? ' hall' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
           {variant === 'checkers'
             ? <Board mode={mode} board={checkersSetup(mode)} viewer={0} label={`The starting position for checkers: ${HERO_BOARD[mode]}`} checkers />
             : mode === 'hyper'
@@ -110,7 +116,7 @@ export function Home() {
         </div>
         <div className="hero-text">
           <h1>Crossboard</h1>
-          <p className="lede">Chess, 4D chess and checkers for two, three or four, online. Start a game, send the link to your friends, and play from any browser.</p>
+          <p className="lede">Chess for two to ten players, 4D chess and checkers, online. Start a game, send the link to your friends, and play from any browser.</p>
 
           <form className="card" onSubmit={create}>
             {me ? (
@@ -123,8 +129,8 @@ export function Home() {
             )}
             <VariantPicker variant={variant} onChange={v => {
               setVariant(v)
-              // 4D has no checkers: fall back to its two-player board.
-              if (v === 'checkers' && !hasCheckers(mode)) setMode('duel')
+              // 4D and ten players have no checkers: fall back to the board most like theirs that has.
+              if (v === 'checkers' && !hasCheckers(mode)) setMode(mode === 'hyper' ? 'duel' : mode === 'fives' ? 'teams' : 'ffa')
             }} />
             <ModePicker mode={mode} onChange={setMode} variant={variant} />
             <button className="primary" disabled={busy}>{busy ? 'Creating…' : 'Create a game'}</button>

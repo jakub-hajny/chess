@@ -1,20 +1,24 @@
 # Crossboard
 
-Chess and checkers you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes for either game, and a fifth for chess:
+Chess and checkers you play online with friends. One player creates a game and sends the link, and the others join from any browser, with no accounts. There are four modes for either game, and three more for chess:
 
 - **Free-for-all**: four players on a cross-shaped board, with points for captures and checkmates.
 - **2v2 teams** on the same board.
 - **1v1**: ordinary chess.
 - **3 players** on a six-sided board, free-for-all with points.
 - **4D**: chess for two on a 4×4×4×4 board of sixteen small boards, drawn in 3D as four towers of four floors. A square is named by its board, then its place on it: B1c1 is square c1 on board B1, the bottom of tower B.
+- **10 players**: ten full armies around a long hall, free-for-all with points.
+- **5v5 teams** in the same hall, light against dark.
 
 **4D chess** adds two directions to the usual two: a piece can also move to the same square on the board beside it, or above or below it. Rooks move straight in any one of the four directions, bishops diagonally across two, three or all four at once, knights two steps in one direction and one in another. Pawns move forward up a rank or up a row of boards, capture one step forward plus one sideways, and promote on the far rank of the far row of boards; there's no double step, en passant or castling. Each side's pawns start one row of boards in front of its pieces, so nothing can be taken on the first move. Picking a piece outlines its square on every other board. The 3D view is projected by hand into the page's SVG (`src/app/view3d.ts`, `src/app/Board3D.tsx`): drag it to turn it, pinch or ctrl-scroll to zoom, or switch to a flat 4 by 4 grid of boards under it; the choice is kept in the browser. Otherwise it plays like 1v1, with the same draws, except that only two lone kings count as too little to mate. 4D games are unrated; its bots and analysis use Crossboard's own search. The board is `hyper()` in `src/engine/geometry.ts`.
 
-**Checkers** uses Czech rules (česká dáma) on every board: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet. The rules are in `src/engine/checkers.ts`.
+**Ten players** share a hall 34 squares long and 23 wide, with a bay for each army along its walls: three on each long side, two on each short one. Each king starts in a row of its own behind the rest of its army, so there's no castling. Captures and mates score as in free-for-all, and the most points win after 25 rounds; without a limit, games between bots went on for hundreds of moves. The colors go light, dark, light, dark around the hall, and in 5v5 those are the two sides, each with its points added together. Names, scores and clocks are in a list beside the board (`src/app/Roster.tsx`), where pressing a player picks out their army. Thin lines on the board show what has moved since your last turn. On a phone the board stands upright, and a button shows it closer. One press fills every free seat with bots, and a friend who comes later can sit down in a bot's place. Games for ten are unrated. The board is `hall()` in `src/engine/geometry.ts`.
+
+**Checkers** uses Czech rules (česká dáma) in its four modes: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet. The rules are in `src/engine/checkers.ts`.
 
 Games can be timed, with presets from bullet (1 minute a side) to classical, or any time you type in: up to 3 hours a side, and up to a minute added after each move.
 
-Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves. "Rematch" starts another game with the same settings as soon as everyone has pressed it, with sides swapped, or with three or four players everyone one seat further round. The room keeps a running score ("Ana 3 – 2 Ben") for as long as the same players stay at the board.
+Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves. "Rematch" starts another game with the same settings as soon as everyone has pressed it, with sides swapped, or with more than two players everyone one seat further round. The room keeps a running score ("Ana 3 – 2 Ben") for as long as the same players stay at the board.
 
 A sound and the browser tab's title say when it's your move, and a notification can tell you while the page is closed. So a game with no clock can go on for days, with the players never there at the same time. The home page lists the games you have on the go, the ones waiting for you first.
 
@@ -33,7 +37,7 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every flat board
 - **`src/protocol.ts`** holds the messages that pass between the page and the server.
 - **`src/ai/`** is the bots and game analysis. The server's free plan allows too little computing time per request for a bot to think there, so bots think in a Web Worker in the browser of a player at the board, and the server checks their moves like anyone else's.
   - The 1v1 bot is [Stockfish](https://github.com/official-stockfish/Stockfish): the lite, single-threaded build of [Stockfish.js](https://github.com/nmrugg/stockfish.js), unchanged, in `public/stockfish/`. Stockfish is under the GPL v3 (`public/stockfish/COPYING.txt`); the rest of Crossboard is under the MIT licence.
-  - The other boards use Crossboard's own search in `src/ai/search.ts`. It uses alpha-beta for 1v1 and teams, and best-reply search for free-for-all and 3 players.
+  - The other boards use Crossboard's own search in `src/ai/search.ts`. It uses alpha-beta for 4D and 2v2, and best-reply search for free-for-all, 3 players and ten. With ten, it looks only at the replies that take one of the bot's pieces or check its king.
   - Analysis (`src/ai/analyser.ts`, `src/ai/review.ts`) uses Stockfish for 1v1, 14 moves deep in each position, and marks moves by how much they cut the mover's chance of winning. The other boards use the same search as the bots, 0.3 s per position, and mark moves by what they lost against the best move it found.
 
 A seat is tied to a random token kept in the browser's localStorage, so a player who refreshes or reconnects gets their seat back.
@@ -76,7 +80,7 @@ Anyone can play as a guest. With an account (a name and a password, no email), y
 
 ### Ratings
 
-One Elo rating for every mode but 4D, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again (unless there's no clock and they get notifications). The rules are in `src/engine/rating.ts`.
+One Elo rating for every mode but 4D and the two for ten players, from rated games only. A lobby can switch to **Rated** when everyone seated is signed in and there are no bots; after that, guests and bots can't sit, and the game starts only once every player has pressed "I'm ready". Changing a setting or a seat asks everyone again, and a player who loses their connection has to press it again (unless there's no clock and they get notifications). The rules are in `src/engine/rating.ts`.
 
 - Everyone starts at 200 (`START_RATING`), and no rating goes below 100. K is 40 for a player's first 20 rated games (their rating shows as provisional, with a `?`), then 20.
 - **1v1:** ordinary Elo.

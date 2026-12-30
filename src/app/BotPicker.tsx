@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { type Color, colorName, colorsOf } from '../engine/index.ts'
 import { BOT_LEVELS, type Level, type RoomView } from '../protocol.ts'
-import { accentOf } from './colors.ts'
+import { colorVars } from './colors.ts'
 import { send, showError } from './net.ts'
 
 const LABEL: Record<Level, string> = { easy: 'Easy', medium: 'Medium', hard: 'Hard' }
@@ -35,7 +36,7 @@ export function BotPicker({ room, seat }: { room: RoomView; seat: Color | null }
           const bot = room.seats[c]?.bot ?? null
           const name = colorName(room.mode, c)
           return (
-            <div className="bot-row" key={c} style={{ '--pc': accentOf(room.mode, c) } as React.CSSProperties}>
+            <div className="bot-row" key={c} style={colorVars(room.mode, c)}>
               <span className="bot-seat"><i className="dot on" />{name}</span>
               <div className="clocks" role="radiogroup" aria-label={`Bot for ${name}`}>
                 {[null, ...BOT_LEVELS].map(l => (
@@ -51,6 +52,33 @@ export function BotPicker({ room, seat }: { room: RoomView; seat: Color | null }
       <p className="muted">
         {room.mode === 'duel' ? 'The 1v1 bot is Stockfish, held back on Easy and Medium. ' : ''}
         Bots think in the browser of a player at the board, so keep the page open while they play.
+      </p>
+    </>
+  )
+}
+
+/** For ten: bots of one level in all the free seats at once. */
+export function BotFiller({ room, seat }: { room: RoomView; seat: Color | null }) {
+  const seats = colorsOf(room.mode).map(c => room.seats[c])
+  const free = seats.filter(s => !s).length
+  const bots = seats.filter(s => s?.bot)
+  const [level, setLevel] = useState<Level>(bots[0]?.bot ?? 'medium')
+  const ask = (l: Level | null) => (seat === null ? showError('Take a seat to add bots.') : send({ t: 'bots', level: l }))
+  return (
+    <>
+      <div className="clocks three" role="radiogroup" aria-label="How strong">
+        {BOT_LEVELS.map(l => (
+          <button key={l} type="button" role="radio" aria-checked={level === l} className="mode" onClick={() => setLevel(l)}><strong>{LABEL[l]}</strong></button>
+        ))}
+      </div>
+      <div className="row">
+        <button className="secondary" disabled={!free} onClick={() => ask(level)}>
+          {free ? `Fill the ${free === 1 ? 'free seat' : `${free} free seats`}` : 'Every seat is taken'}
+        </button>
+        {bots.length > 0 && <button className="link" onClick={() => ask(null)}>Remove the bots</button>}
+      </div>
+      <p className="muted">
+        Friends who come later can sit down in a bot’s place. Bots think in the browser of a player at the board, so keep the page open while they play.
       </p>
     </>
   )

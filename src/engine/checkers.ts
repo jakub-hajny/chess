@@ -14,9 +14,8 @@
 // chess pawn of its color would capture, and a king along a bishop's lines. So
 // the same rules work on the cross and six-sided boards, where a diagonal can
 // split in two at the middle.
-import type { Board, Color, Mode, Piece } from './board.ts'
+import { type Board, type Color, type Mode, type Piece, allied } from './board.ts'
 import { type Geometry, geometry } from './geometry.ts'
-import { partner } from './moves.ts'
 
 export interface CheckersMove {
   /** The piece's square, then every square it lands on. */
@@ -36,7 +35,7 @@ export function checkersSetup(mode: Mode): Board {
 }
 
 /** Whose pieces a player can't take: their own, and in 2v2 their partner's. */
-const friendly = (mode: Mode, color: Color) => (c: Color) => c === color || (mode === 'teams' && c === partner(color))
+const friendly = (mode: Mode, color: Color) => (c: Color) => allied(mode, color, c)
 
 interface Jump {
   over: number

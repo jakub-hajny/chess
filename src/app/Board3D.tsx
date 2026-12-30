@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import { type Board as BoardT, type Color, type Mode, type Move, type Pt, geometry } from '../engine/index.ts'
-import { Board } from './Board.tsx'
+import { type Board as BoardT, type Color, type Mode, type Move, type Pt, forTen, geometry } from '../engine/index.ts'
+import { Board, LongBoard } from './Board.tsx'
 import type { BoardView } from './boardView.ts'
 import { arrowShape, shrink } from './draw.ts'
 import { BOARD3D_LABEL } from './layout.ts'
@@ -341,10 +341,11 @@ export function Board3D({
   )
 }
 
-/** The board: the 4D one in 3D when that's the view picked, else the flat one. */
+/** The board: the 4D one in 3D when that's the view picked, else the flat one, with a closer look at the long one for ten. */
 export function BoardOf({ d3, cam, onCam, ...props }: React.ComponentProps<typeof Board> & { d3: boolean; cam: Cam; onCam: (c: Cam) => void }) {
+  if (forTen(props.mode)) return <LongBoard {...props} />
   if (!d3) return <Board {...props} />
-  const { upsideDown: _u, checkers: _c, label: _l, ...rest } = props
+  const { upsideDown: _u, checkers: _c, label: _l, names: _n, turn: _t, trail: _r, spot: _s, ...rest } = props
   return <Board3D {...rest} label={BOARD3D_LABEL} cam={cam} onCam={onCam} />
 }
 

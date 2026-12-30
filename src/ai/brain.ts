@@ -3,7 +3,7 @@
 // Web Workers.
 import { type Color, type GameState, fromUci, legalMovesFrom, uciLine } from '../engine/index.ts'
 import { SearchWorker } from './client.ts'
-import { type Action, LEVEL, type Level, type Thought, budget } from './search.ts'
+import { type Action, type Level, type Thought, budget, levelIn } from './search.ts'
 import { Stockfish } from './stockfish.ts'
 
 /** Stockfish's skill setting for each level, from 0 (weakest) to 20. */
@@ -31,7 +31,7 @@ export class Brain {
         this.stockfish = null
       }
     }
-    const { depth, margin } = LEVEL[level]
+    const { depth, margin } = levelIn(g.mode, level)
     const t = await this.search.call<Thought>({ kind: 'think', g, opts: { ms, depth, margin } })
     return t.action
   }

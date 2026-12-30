@@ -7,8 +7,8 @@
 //   between them, won by whoever placed higher. A player's change is
 //   K / (players - 1) times the sum over the others of (result - expected),
 //   so a four-player game moves a rating about as much as one 1v1 game.
-import { type GameState, standings, teamOf } from './game.ts'
-import { geometry } from './geometry.ts'
+import { type GameState, standings } from './game.ts'
+import { geometry, teamOf } from './geometry.ts'
 import type { Color } from './board.ts'
 
 /** What a new account starts at. To change it for existing accounts too, move them all by the same amount: see migration 0004. */
@@ -36,7 +36,7 @@ export function ratingChanges(g: GameState, players: Rated[]): number[] {
   const k = (c: Color) => kFactor(players[c].games)
 
   if (g.mode === 'teams') {
-    const side = (c: Color) => teamOf(c).reduce((t: number, p) => t + players[p].rating, 0) / 2
+    const side = (c: Color) => teamOf(g.mode, c).reduce((t: number, p) => t + players[p].rating, 0) / 2
     return colors.map(c => {
       const score = !result.winners.length ? 0.5 : result.winners.includes(c) ? 1 : 0
       return k(c) * (score - expected(side(c), side(((c + 1) % 4) as Color)))

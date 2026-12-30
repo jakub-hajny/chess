@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { glanceOf, headline, needOf, score } from './alerts.ts'
-import { type Color, type GameState, type Mode, agreeEnd, applyMove, newGame, parseSquare, resign } from './engine/index.ts'
+import { type Color, type GameState, type Mode, agreeEnd, applyMove, colorsOf, legalMoves, newGame, parseSquare, resign } from './engine/index.ts'
 import type { RoomView, SeatView } from './protocol.ts'
 
-const NAMES = ['Ana', 'Ben', 'Cleo', 'Dan']
+const NAMES = ['Ana', 'Ben', 'Cleo', 'Dan', 'Eva', 'Filip', 'Greta', 'Hugo', 'Ida', 'Jan']
 const seat = (name: string, more: Partial<SeatView> = {}): SeatView => ({ name, online: true, awaySince: null, ...more })
 
 function room(mode: Mode, game: GameState | null, more: Partial<RoomView> = {}): RoomView {
-  const n = { duel: 2, hyper: 2, tri: 3, ffa: 4, teams: 4 }[mode]
+  const n = colorsOf(mode).length
   return {
     code: 'AAAAAA', variant: 'chess', mode, clock: null, spawn: null, phase: game ? 'playing' : 'lobby', round: game ? 1 : 0,
-    seats: [0, 1, 2, 3].map(i => (i < n ? seat(NAMES[i]) : null)), game, turnSince: null, now: 0, watchers: 0, botRunner: null,
+    seats: Array.from({ length: Math.max(4, n) }, (_, i) => (i < n ? seat(NAMES[i]) : null)), game, turnSince: null, now: 0, watchers: 0, botRunner: null,
     saved: null, rated: false, ratings: null, ...more,
   }
 }
@@ -69,6 +69,34 @@ describe('what a player should know', () => {
     expect(needOf(scored, 1)!.body).toBe(`${r.game!.result!.reason}\nBen 1½ – 2 Ana`)
   })
 
+  it('with ten players: names the first few, and the side that won', () => {
+    const bots = (n: number) => Array.from({ length: 10 }, (_, i) => (i >= 10 - n ? { bot: 'easy' as const } : {}))
+    const body = (n: number) => needOf(seats(room('ten', null), ...bots(n)), 0)?.body
+    expect(body(0)).toBe('Your game with Ben, Cleo, Dan and 6 others can start.')
+    expect(body(6)).toBe('Your game with Ben, Cleo, Dan and 6 bots can start.')
+    expect(body(5)).toBe('Your game with Ben, Cleo, Dan and 6 others can start.')
+    expect(body(8)).toBe('Your game with Ben and 8 bots can start.')
+    expect(body(9)).toBeUndefined()
+
+    let g = newGame('fives')
+    g.scores[1] = 5
+    for (const c of colorsOf('fives')) g = agreeEnd(g, c, true)
+    const r = room('fives', g)
+    expect(headline(r, 1)).toBe('You win!')
+    expect(headline(r, 9)).toBe('You win!')
+    expect(headline(r, 0)).toBe('Dark wins')
+    expect(headline(r, null)).toBe('Dark wins')
+
+    // Nine bots can have the same name: there they go by their color. With four, there's a word for the color beside it.
+    const g1 = applyMove(newGame('ten'), 0, legalMoves(newGame('ten'), 0)[0])
+    expect(headline(seats(room('ten', g1), ...bots(9)), 0)).toBe('Purple bot to move')
+    expect(headline(seats(room('ffa', move(newGame('ffa'), 0, 'd2', 'd4')), {}, { bot: 'easy', name: 'Easy bot' }), 0)).toBe('Easy bot to move')
+    // A tie of many isn't a list of names.
+    let tie = newGame('ten')
+    for (const c of colorsOf('ten')) tie = agreeEnd(tie, c, true)
+    expect(headline(seats(room('ten', tie), ...bots(8)), null)).toBe('Tie: Ana, Ben and 8 bots')
+  })
+
   it('nothing more for someone who is out, until the game ends', () => {
     let g = resign(newGame('ffa'), 0)
     expect(needOf(room('ffa', g), 0)).toBeNull()
@@ -91,6 +119,13 @@ describe('the running score', () => {
     // For someone watching, the one ahead, whichever side they have now.
     expect(score(points(r, 1, 2), null)).toBe('Ben 2 – 1 Ana')
     expect(score(points(r, 2, 1), null)).toBe('Ana 2 – 1 Ben')
+  })
+  it('with ten players, shows the two sides, or whoever has won', () => {
+    const fives = points(room('fives', null), 3, 2, 3, 2, 3, 2, 3, 2, 3, 2)
+    expect(score(fives, 0)).toBe('Your side 3 – 2 The others')
+    expect(score(fives, 7)).toBe('Your side 2 – 3 The others')
+    expect(score(fives, null)).toBe('Light 3 – 2 Dark')
+    expect(score(points(room('ten', null), 0, 2, 0, 0, 0, 1, 0, 0, 0, 0), 0)).toBe('Games won: Ben 2, Filip 1')
   })
   it('shows partners together, or everyone by games won', () => {
     expect(score(points(room('teams', null), 1, 0, 1, 0), 3)).toBe('Ben & Dan 0 – 1 Ana & Cleo')

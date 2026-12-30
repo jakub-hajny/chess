@@ -16,7 +16,7 @@ export interface Snapshot {
   turn: Color | null
   last: MoveRecord | null
   /** Squares of kings in check. */
-  checked: number[]
+  readonly checked: number[]
 }
 
 /** True if move `i` knocked someone out by checkmate or by taking their king. */
@@ -57,6 +57,7 @@ export function replay(g: GameState): Snapshot[] {
     const active = COLORS.map(c => !(g.out[c] && g.out[c]!.ply <= ply))
     // A 1v1 game ends when someone goes out; a mated king still shows its check.
     const pos = { mode: g.mode, board, active: twoPlayer(g.mode) ? active.map(() => true) : active, castling: g.castling }
+    let checked: number[] | null = null
     snaps.push({
       ply,
       board,
@@ -64,7 +65,10 @@ export function replay(g: GameState): Snapshot[] {
       scores: [...scores],
       turn: ply < g.history.length ? g.history[ply].color : g.result ? null : g.turn,
       last: ply > 0 ? g.history[ply - 1] : null,
-      checked: checkers ? [] : COLORS.filter(c => pos.active[c] && inCheck(pos, c)).map(c => kingSquare(board, c)),
+      // Worked out only for the positions that are looked at: with ten players, doing it for all of them after every move would hold up a phone.
+      get checked() {
+        return (checked ??= checkers ? [] : COLORS.filter(c => pos.active[c] && inCheck(pos, c)).map(c => kingSquare(pos.board, c)))
+      },
     })
   }
 

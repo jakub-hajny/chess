@@ -2,9 +2,13 @@
 //
 // - 1v1 and 2v2 teams: turns alternate between two sides (Red, Blue, Yellow,
 //   Green go team A, B, A, B), so it is ordinary minimax with alpha-beta.
-// - Free-for-all and 3 players: best-reply search (Schadd & Winands, 2011).
+// - Free-for-all, 3 players and ten: best-reply search (Schadd & Winands, 2011).
 //   Between two of the bot's own moves only the single strongest reply, by
 //   whichever opponent, is searched, so the search still sees a few moves ahead.
+// - With ten players, the others have some 300 replies between them, and most
+//   are far from the bot's pieces. Only those that take one of them, or check
+//   its king, are looked at. Otherwise they are taken to look after themselves:
+//   by the bot's next turn, each has moved the piece it stood to lose.
 //
 // Moves come from the engine's own generator, so bots play by the same rules
 // as the server. Inside the search a move is not checked for leaving the
@@ -12,9 +16,9 @@
 // losing it. Only the move the bot actually plays is checked in full.
 
 import {
-  type Board, type Color, type EnPassant, type GameState, type Geometry, type Mode, type Move, type Piece, type Promo,
-  MATE_POINTS, VALUES, affordable, applyMove, geometry, inCheck, legalMoves, partner, pseudoMoves, scored, spawnPiece, spawnSquares,
-  twoPlayer,
+  type Board, type Color, type EnPassant, type GameState, type Geometry, type Mode, type Move, type Piece, type PieceType, type Promo,
+  MATE_POINTS, VALUES, affordable, allied, applyMove, forTen, geometry, hasLegalMove, inCheck, legalMoves, pseudoMoves, roundLimit, scored, sideScore,
+  sided, spawnPiece, spawnSquares, turnsOf, twoPlayer,
 } from '../engine/index.ts'
 
 export type Level = 'easy' | 'medium' | 'hard'
@@ -26,6 +30,13 @@ export const LEVEL: Record<Level, { ms: number; depth: number; margin: number }>
   medium: { ms: 600, depth: 8, margin: 40 },
   hard: { ms: 2000, depth: 40, margin: 0 },
 }
+/** The same with ten players, where there may be nine bots to wait for: each takes less time, so a round of them takes a few seconds. */
+const LEVEL_OF_TEN: typeof LEVEL = {
+  easy: LEVEL.easy,
+  medium: { ms: 300, depth: 3, margin: 40 },
+  hard: { ms: 900, depth: 40, margin: 0 },
+}
+export const levelIn = (mode: Mode, level: Level) => (forTen(mode) ? LEVEL_OF_TEN : LEVEL)[level]
 
 export type Action =
   | { kind: 'move'; from: number; to: number; promo?: Promo }
@@ -66,7 +77,7 @@ const SPAWN_BONUS = 1
 
 /** How long a bot may think for its move: its level's time, but never more than its clock can spare. */
 export function budget(level: Level, g: GameState, now: number): number {
-  const base = LEVEL[level].ms
+  const base = levelIn(g.mode, level).ms
   if (!g.clock) return base
   const left = g.time[g.turn] - Math.max(0, now - g.since)
   return Math.max(50, Math.min(base, left / 20 + g.clock.inc * 0.8))
@@ -126,6 +137,19 @@ interface State {
   castling: [boolean, boolean][]
   ep: EnPassant | null
   scores: number[]
+  /** In the last round of a game with a set number of them: who still has a turn to come. Null before that. */
+  toCome: boolean[] | null
+  /** Ten players only: a running count, as weighing ten armies afresh at every step would take most of the time. */
+  count: Count | null
+}
+
+interface Count {
+  /** The player whose pieces are listed. */
+  who: Color
+  /** Where their pieces stand. */
+  mine: number[]
+  /** Everyone's points and pieces, in hundredths of a pawn, leaving out how freely the pieces can move. */
+  worth: number[]
 }
 
 interface Undo {
@@ -140,15 +164,17 @@ interface Undo {
   ep: EnPassant | null
   active: boolean[]
   points: number
+  count: Count | null
 }
 
-function make(s: State, T: Tables, m: Move): Undo {
+export function make(s: State, T: Tables, m: Move): Undo {
   const G = T.G
   const piece = s.board[m.from]!
   const capSq = m.ep ?? m.to
   const captured = s.board[capSq]
   const u: Undo = {
     from: m.from, to: m.to, piece, captured, capSq, rook: -1, rookTo: -1, castling: s.castling, ep: s.ep, active: s.active, points: 0,
+    count: s.count,
   }
   s.board[m.from] = null
   if (m.ep !== undefined) s.board[m.ep] = null
@@ -188,10 +214,26 @@ function make(s: State, T: Tables, m: Move): Undo {
     }
     s.scores[piece.c] += u.points
   }
+  if (s.count) s.count = recount(s, T, u, s.count)
   return u
 }
 
-function unmake(s: State, u: Undo) {
+/** The running count after a move. */
+function recount(s: State, T: Tables, u: Undo, was: Count): Count {
+  const { piece, captured, from, to } = u
+  const worth = was.worth.slice()
+  worth[piece.c] += worthOf(T, s.board[to]!, to) - worthOf(T, piece, from) + 100 * u.points
+  let { mine } = was
+  if (piece.c === was.who) mine = mine.map(sq => (sq === from ? to : sq))
+  if (captured && !captured.d && u.active[captured.c]) {
+    // Without its king, an army counts for nothing.
+    worth[captured.c] = s.active[captured.c] ? worth[captured.c] - worthOf(T, captured, to) : 100 * s.scores[captured.c]
+    if (captured.c === was.who) mine = mine.filter(sq => sq !== to)
+  }
+  return { who: was.who, mine, worth }
+}
+
+export function unmake(s: State, u: Undo) {
   if (u.rook >= 0) {
     s.board[u.rook] = s.board[u.rookTo]
     s.board[u.rookTo] = null
@@ -203,84 +245,110 @@ function unmake(s: State, u: Undo) {
   s.ep = u.ep
   s.active = u.active
   s.scores[u.piece.c] -= u.points
+  s.count = u.count
 }
 
 // --- Evaluation ---------------------------------------------------------------
 
+/** What a piece is worth where it stands, in hundredths of a pawn, whatever is around it. */
+function worthOf(T: Tables, p: Piece, sq: number): number {
+  const v = 100 * VALUES[p.t]
+  switch (p.t) {
+    case 'N': return v + 30 * T.cent[sq]
+    case 'B': return v + 15 * T.cent[sq]
+    case 'R': return v
+    case 'Q': return v + 10 * T.cent[sq]
+    case 'K': return v - 20 * T.cent[sq]
+    case 'P': {
+      const left = T.pawnLeft[p.c][sq]
+      if (left < 0) return v
+      const adv = 1 - left / T.pawnMax[p.c]
+      return v + 50 * adv * adv + (left === 1 ? 60 : 0)
+    }
+  }
+}
+
+/** The squares a piece can move to along some lines. */
+function open(b: Board, rays: number[][], c: Color): number {
+  let n = 0
+  for (const ray of rays) {
+    for (const t of ray) {
+      const p = b[t]
+      if (!p) n++
+      else {
+        if (p.c !== c || p.d) n++
+        break
+      }
+    }
+  }
+  return n
+}
+
+/** What its surroundings add to a piece: room to move for the ones that run along lines, and cover for a king. */
+function easeOf(s: State, T: Tables, p: Piece, sq: number): number {
+  const { G } = T
+  switch (p.t) {
+    case 'B': return 3 * open(s.board, G.bishop[sq], p.c)
+    case 'R': return 3 * open(s.board, G.rook[sq], p.c)
+    case 'Q': return open(s.board, G.rook[sq], p.c) + open(s.board, G.bishop[sq], p.c)
+    case 'K': {
+      let shield = 0
+      for (const t of G.king[sq]) {
+        const q = s.board[t]
+        if (q && q.c === p.c && !q.d) shield++
+      }
+      return 8 * Math.min(shield, 4)
+    }
+    default: return 0
+  }
+}
+
+/** The count `make` keeps up from then on. */
+export function countOf(s: State, T: Tables, who: Color): Count {
+  const worth = T.G.colors.map(c => 100 * s.scores[c])
+  const mine: number[] = []
+  for (const sq of T.G.cells) {
+    const p = s.board[sq]
+    if (!p || p.d || !s.active[p.c]) continue
+    worth[p.c] += worthOf(T, p, sq)
+    if (p.c === who) mine.push(sq)
+  }
+  return { who, mine, worth }
+}
+
 /** Each player's standing, in hundredths of a pawn: points scored, material, and how well placed it is. */
 function standings(s: State, T: Tables): number[] {
-  const { G, cent, pawnLeft, pawnMax } = T
-  const u = G.colors.map(c => (scored(s.mode) ? 100 * s.scores[c] : 0))
-  const b = s.board
-  const empty = (rays: number[][], c: Color) => {
-    let n = 0
-    for (const ray of rays) {
-      for (const t of ray) {
-        const p = b[t]
-        if (!p) n++
-        else {
-          if (p.c !== c || p.d) n++
-          break
-        }
-      }
-    }
-    return n
+  // Pieces are worth nothing once the points are counted.
+  if (s.toCome) return s.scores.map(v => 100 * v)
+  if (s.count) {
+    const { who, mine, worth } = s.count
+    const u = worth.slice()
+    for (const sq of mine) u[who] += easeOf(s, T, s.board[sq]!, sq)
+    return u
   }
-  for (const sq of G.cells) {
-    const p = b[sq]
-    if (!p || p.d || !s.active[p.c]) continue
-    const c = p.c
-    let v = 100 * VALUES[p.t]
-    switch (p.t) {
-      case 'N':
-        v += 30 * cent[sq]
-        break
-      case 'B':
-        v += 15 * cent[sq] + 3 * empty(G.bishop[sq], c)
-        break
-      case 'R':
-        v += 3 * empty(G.rook[sq], c)
-        break
-      case 'Q':
-        v += 10 * cent[sq] + empty(G.rook[sq], c) + empty(G.bishop[sq], c)
-        break
-      case 'P': {
-        const left = pawnLeft[c][sq]
-        if (left >= 0) {
-          const adv = 1 - left / pawnMax[c]
-          v += 50 * adv * adv + (left === 1 ? 60 : 0)
-        }
-        break
-      }
-      case 'K': {
-        let shield = 0
-        for (const t of G.king[sq]) if (b[t] && b[t]!.c === c && !b[t]!.d) shield++
-        v += 8 * Math.min(shield, 4) - 20 * cent[sq]
-        break
-      }
-    }
-    u[c] += v
+  const u = T.G.colors.map(c => (scored(s.mode) ? 100 * s.scores[c] : 0))
+  for (const sq of T.G.cells) {
+    const p = s.board[sq]
+    if (p && !p.d && s.active[p.c]) u[p.c] += worthOf(T, p, sq) + easeOf(s, T, p, sq)
   }
   return u
 }
 
-/** How good the position is for `me` (and partner, in teams), measured against the other side or the rival players. */
+/** How good the position is for `me` (and their side, where there are two), measured against the other side or the rival players. */
 function value(s: State, T: Tables, me: Color): number {
   const u = standings(s, T)
-  switch (s.mode) {
-    case 'duel':
-    case 'hyper':
-      return u[me] - u[1 - me]
-    case 'teams':
-      return u[me] + u[partner(me)] - u[(me + 1) % 4] - u[(me + 3) % 4]
-    default: {
-      // Points decide the winner: weigh the strongest rival and the field.
-      const rivals = T.G.colors.filter(c => c !== me).map(c => u[c])
-      const top = Math.max(...rivals)
-      const mean = rivals.reduce((a, x) => a + x, 0) / rivals.length
-      return u[me] - 0.5 * top - 0.5 * mean
-    }
-  }
+  if (twoPlayer(s.mode) || sided(s.mode)) return u.reduce((sum, v, c) => (allied(s.mode, me, c as Color) ? sum + v : sum - v), 0)
+  // Points decide the winner: weigh the strongest rival and the field.
+  const rivals = T.G.colors.filter(c => c !== me).map(c => u[c])
+  const top = Math.max(...rivals)
+  const mean = rivals.reduce((a, x) => a + x, 0) / rivals.length
+  return u[me] - 0.5 * top - 0.5 * mean
+}
+
+/** How many points a player is ahead of the best of the others, or their side of the other one. */
+function leadOf(mode: Mode, scores: number[], me: Color): number {
+  if (sided(mode)) return sideScore(mode, scores, me) - sideScore(mode, scores, me % 2 ? 0 : 1)
+  return scores[me] - Math.max(...geometry(mode).colors.filter(c => c !== me).map(c => scores[c]))
 }
 
 // --- The search ---------------------------------------------------------------
@@ -293,15 +361,23 @@ interface Shared {
   deadline: number
 }
 
-class Search {
+export class Search {
   s: State
   T: Tables
   root: Color
   alternating: boolean
+  /** Ten players: only replies that touch the root player are looked at. */
+  crowded: boolean
   shared: Shared
   killers: Move[][] = []
+  /** By ply: the best move at the last node searched there, or null if there was none better than staying put. */
+  choice: (Move | null)[] = []
+  /** With ten players: the squares whose pieces have got out of the root player's reach. */
+  away = new Set<number>()
 
   constructor(g: GameState, shared: Shared, root: Color = g.turn) {
+    const rounds = roundLimit(g.mode)
+    const over = (c: Color) => rounds !== null && turnsOf(g, c) >= rounds
     this.s = {
       mode: g.mode,
       board: g.board.slice(),
@@ -309,10 +385,14 @@ class Search {
       castling: g.castling.map(c => [c[0], c[1]] as [boolean, boolean]),
       ep: g.ep ?? null,
       scores: g.scores.slice(),
+      toCome: over(root) ? geometry(g.mode).colors.map(c => !over(c)) : null,
+      count: null,
     }
     this.T = tables(g.mode)
     this.root = root
     this.alternating = twoPlayer(g.mode) || g.mode === 'teams'
+    this.crowded = forTen(g.mode)
+    if (this.crowded) this.s.count = countOf(this.s, this.T, root)
     this.shared = shared
   }
 
@@ -333,12 +413,12 @@ class Search {
 
   movers(who: number): Color[] {
     if (who >= 0) return [who as Color]
-    return this.T.G.colors.filter(c => c !== this.root && this.s.active[c])
+    const { mode, active, toCome } = this.s
+    return this.T.G.colors.filter(c => active[c] && !allied(mode, c, this.root) && (!toCome || toCome[c]))
   }
 
   mine(who: number): boolean {
-    if (who < 0) return false
-    return who === this.root || (this.s.mode === 'teams' && who === partner(this.root))
+    return who >= 0 && allied(this.s.mode, who as Color, this.root)
   }
 
   /** Who is on move first in the search, after the real game has moved on to `turn`. */
@@ -351,20 +431,19 @@ class Search {
     const { s, root } = this
     if (!s.active[root]) return decided(false, ply)
     if (twoPlayer(s.mode)) return s.active[1 - root] ? null : decided(true, ply)
-    if (s.mode === 'teams') {
-      if (s.active.every(Boolean)) return null
-      return decided(s.active[partner(root)], ply)
-    }
-    const left = this.T.G.colors.filter(c => s.active[c])
-    if (left.length > 1) return null
-    const lead = s.scores[root] - Math.max(...this.T.G.colors.filter(c => c !== root).map(c => s.scores[c]))
-    return decided(lead >= 0, ply, lead)
+    // In 2v2 the first one out decides it.
+    if (s.mode === 'teams') return s.active.every(Boolean) ? null : decided(s.active[(root + 2) % 4], ply)
+    if (s.active.some((on, c) => on && !allied(s.mode, c as Color, root))) return null
+    // Five against five is won once no one is left on the other side; alone, only with the most points.
+    const lead = leadOf(s.mode, s.scores, root)
+    return decided(sided(s.mode) || lead >= 0, ply, lead)
   }
 
   gen(movers: Color[], noisy: boolean): Move[] {
     const { s } = this
     const out: Move[] = []
-    for (const sq of this.T.G.cells) {
+    // In a crowd it's always the root player's own moves that are wanted.
+    for (const sq of s.count?.mine ?? this.T.G.cells) {
       const p = s.board[sq]
       if (!p || p.d || !movers.includes(p.c)) continue
       for (const m of pseudoMoves(s, sq)) {
@@ -372,6 +451,84 @@ class Search {
         if (m.promo === 'R' || m.promo === 'B') continue
         if (noisy && !s.board[m.ep ?? m.to] && m.promo !== 'Q') continue
         out.push(m)
+      }
+    }
+    return out
+  }
+
+  /** With ten players: every way for `movers` to take one of the root player's pieces, found from the pieces' own squares outward. */
+  takesOfMine(movers: Color[]): Move[] {
+    const { s } = this
+    const { G } = this.T
+    const out: Move[] = []
+    const take = (from: number, to: number, p: Piece) => {
+      out.push(p.t === 'P' && G.pawn[p.c].promotes[to] ? { from, to, promo: 'Q' } : { from, to })
+    }
+    /** Whoever is first along each line, if they move that way. */
+    const along = (rays: number[][], to: number, slider: PieceType) => {
+      for (const ray of rays) {
+        for (let i = 0; i < ray.length; i++) {
+          const p = s.board[ray[i]]
+          if (!p) continue
+          if (!p.d && (p.t === slider || p.t === 'Q' || (p.t === 'K' && i === 0)) && movers.includes(p.c)) take(ray[i], to, p)
+          break
+        }
+      }
+    }
+    for (const to of s.count!.mine) {
+      along(G.rook[to], to, 'R')
+      along(G.bishop[to], to, 'B')
+      for (const from of G.knight[to]) {
+        const p = s.board[from]
+        if (p && !p.d && p.t === 'N' && movers.includes(p.c)) take(from, to, p)
+      }
+      for (const c of movers) {
+        for (const from of G.pawn[c].from[to]) {
+          const p = s.board[from]
+          if (p && !p.d && p.t === 'P' && p.c === c) take(from, to, p)
+        }
+      }
+    }
+    return out
+  }
+
+  /** With ten players: the moves by `movers` that touch the root player, taking one of their pieces or checking their king. */
+  threats(movers: Color[]): Move[] {
+    const { s, root } = this
+    const { G } = this.T
+    const king = s.count!.mine.find(sq => s.board[sq]!.t === 'K') ?? -1
+    /** The squares from which a piece moving along these lines sees the king. */
+    const seen = (rays: number[][]) => {
+      const squares = new Set<number>()
+      for (const ray of rays) {
+        for (const t of ray) {
+          squares.add(t)
+          if (s.board[t]) break
+        }
+      }
+      return squares
+    }
+    const straight = seen(king < 0 ? [] : G.rook[king])
+    const slanted = seen(king < 0 ? [] : G.bishop[king])
+    const jumps = king < 0 ? [] : G.knight[king]
+    const checks = (p: Piece, to: number): boolean => {
+      switch (p.t) {
+        case 'Q': return straight.has(to) || slanted.has(to)
+        case 'R': return straight.has(to)
+        case 'B': return slanted.has(to)
+        case 'N': return jumps.includes(to)
+        case 'P': return G.pawn[p.c].caps[to].includes(king)
+        case 'K': return false
+      }
+    }
+    const out: Move[] = []
+    for (const sq of G.cells) {
+      const p = s.board[sq]
+      if (!p || p.d || !movers.includes(p.c)) continue
+      for (const m of pseudoMoves(s, sq)) {
+        if (m.promo === 'R' || m.promo === 'B') continue
+        const v = s.board[m.to]
+        if ((v && !v.d && v.c === root) || checks(p, m.to)) out.push(m)
       }
     }
     return out
@@ -401,22 +558,59 @@ class Search {
     k.length = Math.min(k.length, 2)
   }
 
+  /**
+   * With ten players: the root player's next turn when nobody has touched
+   * them. Everyone has had a turn by then, to move the piece they stood to
+   * lose: so to win something takes two threats to one player, or a mate.
+   */
+  spared(depth: number, alpha: number, beta: number, ply: number): number {
+    const saved: number[] = []
+    const owners = new Set<Color>()
+    let v: number
+    for (;;) {
+      v = this.node(depth, alpha, beta, ply, this.root)
+      if (v <= alpha) break
+      const to = this.choice[ply]?.to ?? -1
+      const target = this.s.board[to]
+      if (!target || target.d || owners.has(target.c)) break
+      if (target.t === 'K' && !hasLegalMove(this.s, target.c)) break
+      owners.add(target.c)
+      saved.push(to)
+      this.away.add(to)
+    }
+    for (const sq of saved) this.away.delete(sq)
+    return v
+  }
+
+  /** The score with best play from here, for the root player's side. */
   node(depth: number, alpha: number, beta: number, ply: number, who: number): number {
+    this.choice[ply] = null
     const t = this.terminal(ply)
     if (t !== null) return t
-    if (depth <= 0) return this.quiet(alpha, beta, ply, who, 0)
-    this.tick()
+    const crowd = this.crowded && who < 0
     const max = this.mine(who)
-    const moves = this.gen(this.movers(who), false)
-    if (!moves.length) return this.stuck(who, ply)
+    // As deep as it goes. In a crowd's last replies, all that matters is whether they take something; in the last round the root player has no more turns.
+    if (depth <= 0 || (crowd && depth === 1) || (max && this.s.toCome)) return this.quiet(alpha, beta, ply, who, 0)
+    this.tick()
+    const moves = crowd ? this.threats(this.movers(who)) : this.gen(this.movers(who), false)
+    if (!moves.length && !crowd) return this.stuck(who, ply)
     this.order(moves, ply)
     let best = max ? -Infinity : Infinity
     const after = this.next(who)
+    if (crowd) {
+      best = this.spared(depth - 1, alpha, beta, ply + 1)
+      beta = Math.min(beta, best)
+      if (alpha >= beta) return best
+    }
     for (const m of moves) {
+      if (max && this.away.has(m.to) && this.s.board[m.to]) continue
       const u = make(this.s, this.T, m)
       const v = this.node(depth - 1, alpha, beta, ply + 1, after)
       unmake(this.s, u)
-      if (max ? v > best : v < best) best = v
+      if (max ? v > best : v < best) {
+        best = v
+        this.choice[ply] = m
+      }
       if (max) alpha = Math.max(alpha, v)
       else beta = Math.min(beta, v)
       if (alpha >= beta) {
@@ -446,6 +640,7 @@ class Search {
     this.tick()
     const max = this.mine(who)
     const stand = value(this.s, this.T, this.root)
+    if (max && this.s.toCome) return stand
     if (max) {
       if (stand >= beta) return stand
       alpha = Math.max(alpha, stand)
@@ -454,15 +649,19 @@ class Search {
       beta = Math.min(beta, stand)
     }
     if (qd >= QUIET_MAX) return stand
-    const moves = this.gen(this.movers(who), true)
+    const moves = this.crowded && who < 0 ? this.takesOfMine(this.movers(who)) : this.gen(this.movers(who), true)
     this.order(moves, ply)
     let best = stand
     const after = this.next(who)
     for (const m of moves) {
+      if (max && this.away.has(m.to) && this.s.board[m.to]) continue
       const u = make(this.s, this.T, m)
       const v = this.quiet(alpha, beta, ply + 1, after, qd + 1)
       unmake(this.s, u)
-      if (max ? v > best : v < best) best = v
+      if (max ? v > best : v < best) {
+        best = v
+        this.choice[ply] = m
+      }
       if (max) alpha = Math.max(alpha, v)
       else beta = Math.min(beta, v)
       if (alpha >= beta) break
@@ -484,13 +683,11 @@ interface Candidate {
   fixed: number
 }
 
-/** How a finished game came out for `me` (and partner, in teams). */
+/** How a finished game came out for `me` (and their side, where there are two). */
 function resultScore(g: GameState, me: Color): number {
   const r = g.result!
   if (!r.winners.length) return 0
-  const won = r.winners.includes(me) || (g.mode === 'teams' && r.winners.includes(partner(me)))
-  const lead = scored(g.mode) ? g.scores[me] - Math.max(...geometry(g.mode).colors.filter(c => c !== me).map(c => g.scores[c])) : 0
-  return decided(won, 1, lead)
+  return decided(r.winners.includes(me), 1, scored(g.mode) ? leadOf(g.mode, g.scores, me) : 0)
 }
 
 /** One choice at the root, played by the real rules, which settle at once whether it ends the game. */
@@ -537,6 +734,9 @@ export const sameAction = (a: Action, b: Action): boolean =>
   a.kind === b.kind && a.to === b.to &&
   (a.kind === 'move' ? b.kind === 'move' && a.from === b.from && (a.promo ?? null) === (b.promo ?? null) : b.kind === 'spawn' && a.piece === b.piece)
 
+/** Rounds left to play, counting this one, in a game with a set number of them. */
+const roundsLeft = (g: GameState): number => (roundLimit(g.mode) ?? Infinity) - turnsOf(g, g.turn)
+
 /** Pick the move for the player on turn. */
 export function think(g: GameState, opts: ThinkOptions): Thought {
   if (g.result) throw new Error('The game is over.')
@@ -544,7 +744,8 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
   const cands = candidates(g, shared)
   if (!cands.length) throw new Error('No moves.')
   const margin = opts.margin ?? 0
-  const maxDepth = opts.depth ?? 40
+  // In the last round there's nothing further to see than who can still take what.
+  const maxDepth = roundsLeft(g) <= 1 ? 1 : opts.depth ?? 40
   let done: Candidate[] = cands
   let depth = 0
 
@@ -595,7 +796,7 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
 export interface Verdict {
   /** The best move found for the player on turn. */
   best: Action
-  /** How good the best move is for the player on turn (and partner, in teams), in hundredths of a pawn. */
+  /** How good the best move is for the player on turn (and their side, where there are two), in hundredths of a pawn. */
   score: number
   /** The same for the move given as played, from the same search; null if none was given, or it was a spawn. */
   played: number | null
@@ -654,18 +855,19 @@ export function quickScore(g: GameState, color: Color, ms = 150): number {
   if (g.result) return 0
   const t = think(g, { ms, depth: 3 })
   // `think` scores for the player on turn; for someone else, compare sides.
-  if (color === g.turn || (g.mode === 'teams' && color === partner(g.turn))) return t.score
+  if (allied(g.mode, color, g.turn)) return t.score
   if (twoPlayer(g.mode) || g.mode === 'teams') return -t.score
   const s = new Search(g, { nodes: 0, deadline: Infinity })
   return value(s.s, s.T, color)
 }
 
+/** Whether nothing more can come of a points game: only kings are left, and no one still in has the points to buy a piece. */
+const playedOut = (g: GameState): boolean =>
+  g.board.every(p => !p || p.d || p.t === 'K') && geometry(g.mode).colors.every(c => !g.active[c] || !affordable(g, c).length)
+
 /** Whether a bot agrees to end the game now: a draw in 1v1 and teams, highest score wins otherwise. */
 export function wantsToEnd(g: GameState, color: Color): boolean {
   if (g.result || !g.active[color]) return false
-  if (scored(g.mode)) {
-    const best = Math.max(...geometry(g.mode).colors.filter(c => c !== color).map(c => g.scores[c]))
-    return g.scores[color] > best
-  }
+  if (scored(g.mode)) return leadOf(g.mode, g.scores, color) > 0 || playedOut(g)
   return quickScore(g, color) <= 50
 }

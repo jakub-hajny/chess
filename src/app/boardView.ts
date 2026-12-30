@@ -25,3 +25,12 @@ export function useBoardView(): [BoardView, (v: BoardView) => void] {
   }
   return [view, set]
 }
+
+const TALL = '(orientation: portrait)'
+
+/** Whether the window is taller than wide, where the long board for ten is drawn standing up. styles.css shapes its box by the same rule. */
+export const useTall = (): boolean => useSyncExternalStore(f => {
+  const query = matchMedia(TALL)
+  query.addEventListener('change', f)
+  return () => query.removeEventListener('change', f)
+}, () => matchMedia(TALL).matches, () => false)

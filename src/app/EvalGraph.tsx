@@ -31,7 +31,7 @@ function format(graph: Graph, v: number, signed = false): string {
  * The game at a glance: an evaluation line across every position. A click or
  * tap goes to that point of the game; hovering shows the values there.
  */
-export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, title, onGo }: {
+export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, title, stress, onGo }: {
   mode: Mode
   graph: Graph
   /** The position on the board now, in moves played. */
@@ -45,6 +45,8 @@ export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, t
   /** The mark on each move so far. */
   marks: (Mark | null)[]
   title: string
+  /** With ten lines: the ones to draw strongly, over the rest. All, if not given. */
+  stress?: Color[]
   onGo: (ply: number) => void
 }) {
   const [box, width] = useWidth<HTMLDivElement>()
@@ -84,6 +86,9 @@ export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, t
 
   const ticks = graph.mid === null ? [graph.min, (graph.min + graph.max) / 2, graph.max] : [graph.min, graph.mid, graph.max]
   const color = (c: Color) => (mode === 'duel' ? 'var(--white)' : accentOf(mode, c))
+  const strong = (c: Color) => !stress || stress.includes(c)
+  // The strong ones on top.
+  const drawn = graph.curves.toSorted((a, b) => Number(strong(a.color)) - Number(strong(b.color)))
   // Beside the crosshair, on whichever side has room.
   const tipLeft = hover === null ? 0 : x(hover) + 172 <= width ? x(hover) + 12 : Math.max(0, x(hover) - 172)
 
@@ -113,22 +118,23 @@ export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, t
           <text x={PAD.left} y={H - 4} className="tick">Start</text>
           <text x={width - PAD.right} y={H - 4} textAnchor="end" className="tick">Move {last}</text>
           {!many && <path d={wash(graph.curves[0].values)} fill={color(graph.curves[0].color)} opacity="0.12" />}
-          {graph.curves.map(c => (
-            <path key={c.color} d={path(c.values)} fill="none" stroke={color(c.color)} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+          {drawn.map(c => (
+            <path key={c.color} d={path(c.values)} fill="none" stroke={color(c.color)} strokeWidth={strong(c.color) ? 2 : 1.25} strokeLinejoin="round" strokeLinecap="round"
+              opacity={strong(c.color) ? 1 : 0.45} />
           ))}
           <line x1={x(at)} x2={x(at)} y1={PAD.top} y2={PAD.top + plotH} stroke="var(--accent)" strokeWidth="1" opacity="0.5" />
           {marks.map((m, i) => {
-            if (m !== '??' && m !== '?') return null
             const c = moverOf(i)
+            if ((m !== '??' && m !== '?') || !strong(c)) return null
             const curve = graph.curves.find(cv => cv.color === c) ?? graph.curves[0]
             const v = curve.values[i + 1]
             if (v === null || v === undefined) return null
             return <circle key={i} cx={x(i + 1)} cy={y(v)} r={m === '??' ? 4.5 : 3.5} fill={mode === 'duel' ? accentOf(mode, c) : color(c)}
               stroke="var(--bg2)" strokeWidth="2" />
           })}
-          {graph.curves.map(c => {
+          {drawn.map(c => {
             const v = c.values[at]
-            return v === null || v === undefined ? null
+            return v === null || v === undefined || !strong(c.color) ? null
               : <circle key={`at${c.color}`} cx={x(at)} cy={y(v)} r="5" fill={many ? color(c.color) : 'var(--accent)'} stroke="var(--bg2)" strokeWidth="2" />
           })}
           {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={PAD.top + plotH} stroke="var(--muted)" strokeWidth="1" />}
@@ -136,7 +142,7 @@ export function EvalGraph({ mode, graph, at, names, curveName, moverOf, marks, t
         {hover !== null && (
           <div className="tip" style={{ left: tipLeft }}>
             <strong>{hover === 0 ? 'Start' : `After move ${hover}`}</strong>
-            {graph.curves.map(c => {
+            {(stress ? graph.curves.toSorted((a, b) => (b.values[hover] ?? 0) - (a.values[hover] ?? 0)) : graph.curves).map(c => {
               const v = c.values[hover]
               return (
                 <span key={c.color}>

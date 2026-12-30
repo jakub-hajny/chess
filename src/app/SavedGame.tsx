@@ -1,6 +1,7 @@
 // A saved game at /game/ID: kept for good, with the same analysis as any
 // finished game, and the players linked to their profiles.
 import { useEffect, useState } from 'react'
+import { botName } from '../alerts.ts'
 import { type Color, colorName, colorsOf } from '../engine/index.ts'
 import type { SavedGame as SavedData } from '../protocol.ts'
 import { AccountMark, ProfileLink } from './Account.tsx'
@@ -20,7 +21,7 @@ export default function SavedGame({ id }: { id: string }) {
     let live = true
     loadSavedGame(id).then(saved => {
       if (!live) return
-      const names = saved.players.map(p => p.name)
+      const names = saved.players.map((p, c) => (p.bot ? botName(saved.game.mode, c as Color, p.name) : p.name))
       // Kept in the tab like any analysed game, so a reload keeps the engine's work.
       const before = loadGame()
       const same = before && before.game.since === saved.game.since && before.game.history.length === saved.game.history.length

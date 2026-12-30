@@ -18,13 +18,13 @@
 
 import {
   BACK, type Board, COLORS, COLOR_NAMES, type Color, type Mode, PROMOTION_RANK, type PieceType, ROOK_FILE_K, ROOK_FILE_Q,
-  KING_FILE, SQUARES, colOf, crossName, fromLocal, isSquare, rowOf, toLocal,
+  KING_FILE, SQUARES, allied, colOf, crossName, fromLocal, isSquare, rowOf, toLocal,
 } from './board.ts'
 
 /** A point on the drawn board, y pointing down. */
 export type Pt = [number, number]
 
-export type BoardKind = 'cross' | 'square' | 'hex' | 'hyper'
+export type BoardKind = 'cross' | 'square' | 'hex' | 'hyper' | 'hall'
 
 export interface PawnTable {
   /** The square one step forward, or -1. */
@@ -97,8 +97,12 @@ export interface Geometry {
   /** Size of the drawing (from 0, 0). */
   width: number
   height: number
-  /** Degrees to turn the drawing by per seat, to bring a player's side to the bottom. */
-  turn: number
+  /** By color: degrees to turn the drawing by, to bring that player's side to the bottom. The hall is too long for that: there it's the bottom or the left. */
+  turns: number[]
+  /** The hall, drawn standing on a screen that's taller than wide: the turns for that. Null on the other boards. */
+  upright: number[] | null
+  /** The hall, by color: the back row of the player's bay, where only the king stands at the start and their name has room. Empty on the other boards. */
+  nameplates: number[][]
   /** 4D: the small boards the drawing is made of, by name, with their squares. Empty on the other boards. */
   groups: { name: string; cells: number[] }[]
   /** 4D: each square's twins, the same square on every other small board. Empty on the other boards. */
@@ -114,23 +118,33 @@ interface Spec {
   shade: (s: number) => number
   /** A square in a player's own frame, or -1. */
   local: (c: Color, lr: number, lf: number) => number
-  /** Local files of the back rank (8 of them), and of the king and rooks at the start. */
+  /** Local file of the first of the 8 squares in each home row. */
   firstFile: number
-  kingFile: number
-  rookFileK: number
-  rookFileQ: number
+  /** The army at the start, row by row from the back: a dot is a free square. Without it, the usual two rows. */
+  army?: string[]
+  /** Local files of the king and rooks at the start, for castling. Left out where there is none. */
+  castling?: { king: number; rookK: number; rookQ: number }
   /** A pawn's next square forward, given how cells join (`beyond(a, b)`: the square past b, coming from a). */
   forward: (c: Color, s: number, beyond: (a: number, b: number) => number) => number
   promotes: (c: Color, s: number) => boolean
   startRow: (c: Color, s: number) => boolean
+  /** Where several players sit along one side: which side. Their pawns all go the same way, so that's worked out only once. */
+  facing?: (c: Color) => number
   name: (s: number) => string
   short: (s: number) => string
   file: (s: number) => string
   region: (s: number) => number
   width: number
   height: number
-  turn: number
+  turns: number[]
+  upright?: number[]
+  nameplate?: (c: Color) => number[]
 }
+
+const ARMY = [BACK.join(''), 'PPPPPPPP']
+/** Where there's no castling. */
+const NO_SIDE: CastleSide = { rook: -1, kingTo: -1, rookTo: -1, empty: [], pass: -1 }
+const NO_CASTLE: Castle = { king: -1, sides: [NO_SIDE, NO_SIDE] }
 
 function build(spec: Spec): Geometry {
   const { slots, corners } = spec
@@ -139,9 +153,9 @@ function build(spec: Spec): Geometry {
   const isCell = range.map(s => !!corners[s])
 
   // Corners that meet are the same point; name each point once.
-  const ids = new Map<string, number>()
+  const ids = new Map<number, number>()
   const vid = ([x, y]: Pt) => {
-    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)}`
+    const key = Math.round(x * 1000) * 100_000 + Math.round(y * 1000)
     let v = ids.get(key)
     if (v === undefined) ids.set(key, (v = ids.size))
     return v
@@ -172,38 +186,33 @@ function build(spec: Spec): Geometry {
     return j < 0 ? -1 : nb[b][(j + 2) % 4]
   }
 
-  const rook = range.map(s => nb[s].flatMap((first) => {
-    if (first < 0) return []
-    const ray = [first]
-    let prev = s
-    let cur = first
-    for (;;) {
-      const next = beyond(prev, cur)
-      if (next < 0 || next === s || ray.includes(next)) break
-      ray.push(next)
-      prev = cur
-      cur = next
-    }
-    return [ray]
-  }))
+  // A line is the next square, and then the line on from there: so each is made from one that's there already.
+  const straight = new Map<number, number[]>()
+  const line = (s: number, k: number): number[] => {
+    const t = nb[s][k]
+    if (t < 0) return []
+    const id = s * 4 + k
+    let ray = straight.get(id)
+    if (!ray) straight.set(id, (ray = [t, ...line(t, (edgeTo(t, s) + 2) % 4)]))
+    return ray
+  }
+  const rook = range.map(s => nb[s].map((_, k) => line(s, k)).filter(ray => ray.length))
 
-  // A diagonal can split, so a bishop's rays share their start where it does.
-  const bishop = range.map(s => {
-    const rays: number[][] = []
-    const walk = (cur: number, corner: number, path: number[]) => {
-      const next = diag[cur][corner].filter(t => t !== s && !path.includes(t))
-      if (!next.length) {
-        if (path.length) rays.push(path)
-        return
-      }
-      for (const t of next) {
-        const i = verts[t].indexOf(verts[cur][corner])
-        walk(t, (i + 2) % 4, [...path, t])
-      }
+  // A diagonal can split, so there may be several from one corner, which share their start.
+  const diagonal = new Map<number, number[][]>()
+  const lines = (s: number, k: number): number[][] => {
+    const id = s * 4 + k
+    let rays = diagonal.get(id)
+    if (!rays) {
+      rays = diag[s][k].flatMap(t => {
+        const on = lines(t, (verts[t].indexOf(verts[s][k]) + 2) % 4)
+        return on.length ? on.map(ray => [t, ...ray]) : [[t]]
+      })
+      diagonal.set(id, rays)
     }
-    for (let k = 0; k < verts[s].length; k++) walk(s, k, [])
     return rays
-  })
+  }
+  const bishop = range.map(s => verts[s].flatMap((_, k) => lines(s, k)))
 
   const knight = range.map(s => {
     const out = new Set<number>()
@@ -229,15 +238,15 @@ function build(spec: Spec): Geometry {
   const setup: Board = new Array(slots).fill(null)
   const spawnZone: number[][] = []
   const homeRows: number[][][] = []
-  for (const c of spec.colors) {
+  const pawnsOf = (c: Color): PawnTable => {
     const push = range.map(s => (isCell[s] ? spec.forward(c, s, beyond) : -1))
     const caps = range.map(s => {
       const k = push[s] < 0 ? -1 : edgeTo(s, push[s])
-      return k < 0 ? [] : [...new Set([...diag[s][k], ...diag[s][(k + 1) % 4]])]
+      return k < 0 ? [] : diag[s][k].concat(diag[s][(k + 1) % 4].filter(t => !diag[s][k].includes(t)))
     })
     const from: number[][] = range.map(() => [])
     caps.forEach((ts, s) => ts.forEach(t => from[t].push(s)))
-    pawn[c] = {
+    return {
       push,
       push2: range.map(() => -1),
       double: range.map(s => (push[s] >= 0 && spec.startRow(c, s) ? beyond(s, push[s]) : -1)),
@@ -245,23 +254,26 @@ function build(spec: Spec): Geometry {
       from,
       promotes: range.map(s => isCell[s] && spec.promotes(c, s)),
     }
+  }
+  for (const c of spec.colors) {
+    const twin = spec.colors.slice(0, c).find(d => spec.facing && spec.facing(d) === spec.facing(c))
+    pawn[c] = twin === undefined ? pawnsOf(c) : pawn[twin]
 
     const at = (f: number) => spec.local(c, 0, f)
-    const side = (rookFile: number, dir: number): CastleSide => {
+    const side = (king: number, rookFile: number, dir: number): CastleSide => {
       const between: number[] = []
-      for (let f = spec.kingFile + dir; f !== rookFile; f += dir) between.push(at(f))
-      return {
-        rook: at(rookFile), kingTo: at(spec.kingFile + 2 * dir), rookTo: at(spec.kingFile + dir), empty: between, pass: at(spec.kingFile + dir),
-      }
+      for (let f = king + dir; f !== rookFile; f += dir) between.push(at(f))
+      return { rook: at(rookFile), kingTo: at(king + 2 * dir), rookTo: at(king + dir), empty: between, pass: at(king + dir) }
     }
-    castle[c] = { king: at(spec.kingFile), sides: [side(spec.rookFileK, 1), side(spec.rookFileQ, -1)] }
+    castle[c] = spec.castling
+      ? { king: at(spec.castling.king), sides: [side(spec.castling.king, spec.castling.rookK, 1), side(spec.castling.king, spec.castling.rookQ, -1)] }
+      : NO_CASTLE
 
-    BACK.forEach((t: PieceType, i) => {
-      setup[spec.local(c, 0, spec.firstFile + i)] = { c, t }
-      setup[spec.local(c, 1, spec.firstFile + i)] = { c, t: 'P' }
-    })
-    spawnZone[c] = [0, 1].flatMap(lr => BACK.map((_, i) => spec.local(c, lr, spec.firstFile + i)))
     homeRows[c] = [0, 1, 2].map(lr => BACK.map((_, i) => spec.local(c, lr, spec.firstFile + i)))
+    spawnZone[c] = homeRows[c].slice(0, 2).flat()
+    ;(spec.army ?? ARMY).forEach((row, lr) => [...row].forEach((t, i) => {
+      if (t !== '.') setup[homeRows[c][lr][i]] = { c, t: t as PieceType }
+    }))
   }
 
   const poly = range.map(s => corners[s] ?? [])
@@ -286,7 +298,8 @@ function build(spec: Spec): Geometry {
     short: range.map(s => (isCell[s] ? spec.short(s) : '')),
     file: range.map(s => (isCell[s] ? spec.file(s) : '')),
     region: range.map(s => (isCell[s] ? spec.region(s) : -1)),
-    poly, center, pieceSize, width: spec.width, height: spec.height, turn: spec.turn, groups: [], twins: range.map(() => []),
+    poly, center, pieceSize, width: spec.width, height: spec.height, turns: spec.turns, upright: spec.upright ?? null,
+    nameplates: spec.colors.map(c => spec.nameplate?.(c) ?? []), groups: [], twins: range.map(() => []),
   }
 }
 
@@ -307,9 +320,7 @@ function cross(): Geometry {
       return lr >= 0 && lr < 14 && lf >= 0 && lf < 14 && isSquare(s) ? s : -1
     },
     firstFile: 3,
-    kingFile: KING_FILE,
-    rookFileK: ROOK_FILE_K,
-    rookFileQ: ROOK_FILE_Q,
+    castling: { king: KING_FILE, rookK: ROOK_FILE_K, rookQ: ROOK_FILE_Q },
     forward: (c, s) => {
       const [lr, lf] = toLocal(c, s)
       const t = fromLocal(c, lr + 1, lf)
@@ -323,7 +334,7 @@ function cross(): Geometry {
     region: () => -1,
     width: 14,
     height: 14,
-    turn: 90,
+    turns: [0, 90, 180, 270],
   })
 }
 
@@ -341,9 +352,7 @@ function square(): Geometry {
     shade: s => (((s >> 3) + (s % 8)) % 2 === 0 ? 1 : 0),
     local,
     firstFile: 0,
-    kingFile: 4,
-    rookFileK: 7,
-    rookFileQ: 0,
+    castling: { king: 4, rookK: 7, rookQ: 0 },
     forward: (c, s) => local(c, rankOf(c, s) + 1, s % 8),
     promotes: (c, s) => rankOf(c, s) === 7,
     startRow: (c, s) => rankOf(c, s) === 1,
@@ -353,7 +362,7 @@ function square(): Geometry {
     region: () => -1,
     width: 8,
     height: 8,
-    turn: 180,
+    turns: [0, 180],
   })
 }
 
@@ -410,9 +419,7 @@ function hex(): Geometry {
     shade: s => ((row(s) + col(s)) % 2 === 0 ? 1 : 0),
     local,
     firstFile: 0,
-    kingFile: 4,
-    rookFileK: 7,
-    rookFileQ: 0,
+    castling: { king: 4, rookK: 7, rookQ: 0 },
     // In your own third a pawn heads for the middle, and past it, for the far edge of the third it's in.
     forward: (c, s, beyond) => {
       const p = owner(s) as Color
@@ -427,7 +434,7 @@ function hex(): Geometry {
     region: owner,
     width: 16,
     height: 16,
-    turn: 120,
+    turns: [0, 120, 240],
   })
 }
 
@@ -549,7 +556,6 @@ function hyper(): Geometry {
       setup[idx([x, N - 1, z, N - 1])] = { c: 1, t: BACK4[z][x] as PieceType }
     }
   }
-  const noSide: CastleSide = { rook: -1, kingTo: -1, rookTo: -1, empty: [], pass: -1 }
   const EDGES = [unit(1, -1), unit(0, 1), unit(1, 1), unit(0, -1)]
 
   const corners = range.map(s => {
@@ -576,7 +582,7 @@ function hyper(): Geometry {
     knight: range.map(s => steps(s, knightSteps)),
     king,
     pawn,
-    castle: [0, 1].map(() => ({ king: -1, sides: [noSide, noSide] as [CastleSide, CastleSide] })),
+    castle: [NO_CASTLE, NO_CASTLE],
     setup,
     spawnZone: [[], []],
     homeRows: [[], []],
@@ -590,14 +596,87 @@ function hyper(): Geometry {
     pieceSize: range.map(() => 1),
     width: side,
     height: side,
-    turn: 180,
+    turns: [0, 180],
+    upright: null,
+    nameplates: [[], []],
     groups,
     twins: range.map(s => groups.map(g => g.cells[s % (N * N)]).filter(t => t !== s)),
   }
 }
 
-const BOARD_OF: Record<Mode, BoardKind> = { ffa: 'cross', teams: 'cross', duel: 'square', tri: 'hex', hyper: 'hyper' }
-const builders: Record<BoardKind, () => Geometry> = { cross, square, hex, hyper }
+/**
+ * The hall for ten: an open floor, 28 squares by 17, with a bay for each army
+ * along its walls: three on either long side, two on either short one. A bay
+ * is 8 wide and 3 deep. The king stands alone at the back, with a free square
+ * in front, as a king shut in behind its own army was mated within a few
+ * rounds. The pawns stand in the bay's mouth and promote six steps on, as on
+ * the cross board.
+ *
+ * Play goes clockwise from the middle of the bottom. Whoever sits five seats
+ * on sees just the same board from the other end, so the two sides in five
+ * against five are equally placed.
+ */
+function hall(): Geometry {
+  const [W, H] = [34, 23]
+  const DEPTH = 3
+  // Which wall (0 bottom, 1 left, 2 top, 3 right), and the bay's first column or row there.
+  const BAYS: [number, number][] = [[0, 13], [0, 4], [1, 3], [1, 12], [2, 4], [2, 13], [2, 22], [3, 12], [3, 3], [0, 22]]
+  const FORWARD = [W, 1, -W, -1]
+  const slots = W * H
+  const at = (r: number, c: number) => r * W + c
+  const row = (s: number) => Math.floor(s / W)
+  const col = (s: number) => s % W
+  const rankOf = (c: Color, s: number) => {
+    const wall = BAYS[c][0]
+    return wall === 0 ? row(s) : wall === 1 ? col(s) : wall === 2 ? H - 1 - row(s) : W - 1 - col(s)
+  }
+  const local = (c: Color, lr: number, lf: number) => {
+    const [wall, first] = BAYS[c]
+    return wall === 0 ? at(lr, first + lf) : wall === 1 ? at(first + 7 - lf, lr) : wall === 2 ? at(H - 1 - lr, first + 7 - lf) : at(first + lf, W - 1 - lr)
+  }
+
+  const isFloor = new Array<boolean>(slots).fill(false)
+  for (let r = DEPTH; r < H - DEPTH; r++) for (let c = DEPTH; c < W - DEPTH; c++) isFloor[at(r, c)] = true
+  const colors = BAYS.map((_, i) => i as Color)
+  for (const c of colors) for (let lr = 0; lr < DEPTH; lr++) for (let lf = 0; lf < 8; lf++) isFloor[local(c, lr, lf)] = true
+
+  // Letters go up the short side and numbers along the long one, which would run out of letters.
+  const name = (s: number) => letter(row(s)) + (col(s) + 1)
+  return build({
+    kind: 'hall',
+    slots,
+    colors,
+    // Light, dark, light, dark...: neighbours are easy to tell apart, and so are the sides in five against five.
+    names: ['White', 'Purple', 'Orange', 'Black', 'Teal', 'Red', 'Yellow', 'Blue', 'Pink', 'Green'],
+    corners: isFloor.map((on, s) => (on ? squareCorners(col(s), H - 1 - row(s)) : null)),
+    shade: s => ((row(s) + col(s)) % 2 === 0 ? 1 : 0),
+    local,
+    firstFile: 0,
+    army: ['....K...', 'RNBQ.BNR', 'PPPPPPPP'],
+    forward: (c, s) => {
+      const t = s + FORWARD[BAYS[c][0]]
+      return rankOf(c, s) < (BAYS[c][0] % 2 ? W : H) - 1 && isFloor[t] ? t : -1
+    },
+    promotes: (c, s) => rankOf(c, s) === DEPTH + 5,
+    startRow: (c, s) => rankOf(c, s) === DEPTH - 1,
+    facing: c => BAYS[c][0],
+    name,
+    short: name,
+    // For a pawn's capture, the whole square it came from: a row or column alone would be ambiguous, as pawns go all four ways.
+    file: name,
+    region: () => -1,
+    width: W,
+    height: H,
+    turns: [0, 0, 0, 0, 180, 180, 180, 180, 180, 0],
+    upright: [270, 270, 90, 90, 90, 90, 90, 270, 270, 270],
+    nameplate: c => [0, 1, 2, 3, 4, 5, 6, 7].map(lf => local(c, 0, lf)),
+  })
+}
+
+const BOARD_OF: Record<Mode, BoardKind> = {
+  ffa: 'cross', teams: 'cross', duel: 'square', tri: 'hex', hyper: 'hyper', ten: 'hall', fives: 'hall',
+}
+const builders: Record<BoardKind, () => Geometry> = { cross, square, hex, hyper, hall }
 const built = new Map<BoardKind, Geometry>()
 
 /** The board a mode is played on. */
@@ -610,9 +689,13 @@ export function geometry(mode: Mode): Geometry {
 
 /** The players of a mode, in turn order. */
 export const colorsOf = (mode: Mode): Color[] => geometry(mode).colors
-export const colorName = (mode: Mode, c: Color): string => geometry(mode).names[c] ?? COLOR_NAMES[c]
+export const colorName = (mode: Mode, c: Color): string => geometry(mode).names[c] ?? '?'
 /** Players' color names, joined: "Red & Yellow". */
 export const listNames = (mode: Mode, cs: Color[]): string => cs.map(c => colorName(mode, c)).join(' & ')
+/** Everyone on a player's side, themselves included. */
+export const teamOf = (mode: Mode, c: Color): Color[] => colorsOf(mode).filter(d => allied(mode, c, d))
+/** What a player's side is called: "Red & Yellow" in 2v2, "Light" or "Dark" in five against five. */
+export const sideName = (mode: Mode, c: Color): string => (mode === 'fives' ? ['Light', 'Dark'][c % 2] : listNames(mode, teamOf(mode, c)))
 
 export function squareName(s: number, mode: Mode = 'ffa'): string {
   return geometry(mode).name[s] ?? '?'

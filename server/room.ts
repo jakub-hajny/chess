@@ -3,7 +3,7 @@ import { type Need, glanceOf, isFull, modeOf, needOf, newsId } from '../src/aler
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
   PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
-  hasCheckers, ratable, scored, spawnPiece, timeLeft,
+  forTen, hasCheckers, ratable, scored, spawnPiece, timeLeft,
 } from '../src/engine/index.ts'
 import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, type MyGame, NAME_MAX, PING, PONG, type PushSub, type RoomView,
@@ -113,7 +113,9 @@ const PAUSE_MS = 1500
 /** Someone who touched their page this recently was there to see what it showed. */
 const HERE_MS = 20_000
 
-/** A seat that exists in this mode: 4 for the cross board, 2 for 1v1, 3 for the six-sided board. */
+/** How many seats a room keeps: as many as the mode has players, and never fewer than four. */
+const seatsIn = (mode: Mode) => Math.max(4, colorsOf(mode).length)
+/** A seat that exists in this mode: 4 for the cross board, 2 for 1v1, 3 for the six-sided board, 10 for the hall. */
 const isSeat = (mode: Mode, v: unknown): v is Color => Number.isInteger(v) && (v as number) >= 0 && (v as number) < colorsOf(mode).length
 const isSquareIndex = (mode: Mode, v: unknown): v is number => Number.isInteger(v) && !!geometry(mode).isCell[v as number]
 
@@ -159,9 +161,9 @@ export class GameRoom extends DurableObject<Env> {
   async init(code: string, mode: Mode, variant: Variant = 'chess'): Promise<boolean> {
     if (this.room) return false
     this.room = {
-      // 4D has no checkers.
+      // Some boards have no checkers.
       code, variant: hasCheckers(mode) ? variant : 'chess', mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby',
-      round: 0, score: null, counted: 0, seats: [null, null, null, null], game: null, turnSince: null, touched: Date.now(),
+      round: 0, score: null, counted: 0, seats: new Array<null>(seatsIn(mode)).fill(null), game: null, turnSince: null, touched: Date.now(),
       filed: null, saved: null, unsaved: [], rated: false, ratings: null, listed: [],
     }
     await this.save()
@@ -613,21 +615,22 @@ export class GameRoom extends DurableObject<Env> {
     const g = r.game
     if (r.phase !== 'playing' || !g || g.result || !scored(g.mode)) return
     if (colorsOf(g.mode).every(c => !g.active[c] || r.seats[c]?.bot)) {
-      this.setGame(endByScore(g, 'Only bots were left in. Highest score wins.', Date.now()))
+      this.setGame(endByScore(g, 'Only bots were left in.', Date.now()))
     }
   }
 
-  private send(ws: WebSocket, msg: ServerMsg) {
+  private send(ws: WebSocket, msg: ServerMsg | string) {
     try {
-      ws.send(JSON.stringify(msg))
+      ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg))
     } catch {
       // The socket is going away; its close handler tidies up.
     }
   }
 
   private broadcast(except?: WebSocket) {
-    const msg: ServerMsg = { t: 'state', room: this.view(except) }
-    for (const ws of this.sockets(except)) this.send(ws, msg)
+    // Written out once for everyone: a long game of ten is some 35 KB.
+    const text = JSON.stringify({ t: 'state', room: this.view(except) } satisfies ServerMsg)
+    for (const ws of this.sockets(except)) this.send(ws, text)
   }
 
   /** Keeps the room as it is now. `touch` counts it as used, which puts off clearing it away. */
@@ -731,22 +734,41 @@ export class GameRoom extends DurableObject<Env> {
 
   /**
    * After the mode changes in the lobby: players in seats the new mode doesn't
-   * have move to a free seat, or stand up if there's none.
+   * have move to a free seat, or stand up if there's none. People go first, and
+   * take a bot's seat if they have to: bots can't start a game, or make room.
    */
   private reseat() {
     const r = this.room!
     const n = colorsOf(r.mode).length
-    for (let i = n; i < r.seats.length; i++) {
-      const s = r.seats[i]
-      if (!s) continue
+    while (r.seats.length < n) r.seats.push(null)
+    const over = r.seats.flatMap((s, i) => (s && i >= n ? [i] : []))
+    for (const i of [...over.filter(i => !r.seats[i]!.bot), ...over.filter(i => r.seats[i]!.bot)]) {
+      const s = r.seats[i]!
       r.seats[i] = null
-      const free = r.seats.findIndex((x, j) => j < n && !x)
-      if (free >= 0) r.seats[free] = s
-      const seat = free >= 0 ? (free as Color) : null
+      const inMode = r.seats.slice(0, n)
+      const free = inMode.findIndex(x => !x)
+      const to = free >= 0 || s.bot ? free : inMode.findIndex(x => x!.bot)
+      if (to >= 0) r.seats[to] = s
+      const seat = to >= 0 ? (to as Color) : null
       for (const ws of this.ctx.getWebSockets()) {
         if (this.tag(ws).seat === i) this.place(ws, seat, seat === null ? null : s.token)
       }
     }
+    r.seats.length = seatsIn(r.mode)
+  }
+
+  /** A bot for a free seat, or in place of one that's there. */
+  private addBot(seat: Color, level: Level, by: string) {
+    const { seats } = this.room!
+    const old = seats[seat]
+    // A bot at another level is another player, as far as the running score goes.
+    seats[seat] = { name: BOT_NAMES[level], token: old?.bot === level ? old.token : crypto.randomUUID(), awaySince: null, bot: level, by: old?.by ?? by }
+  }
+
+  /** Refuses bots where they can't play. */
+  private allowBots() {
+    if (this.room!.variant === 'checkers') throw new Refused('There are no checkers bots yet.')
+    if (this.room!.rated) throw new Refused('Bots don’t play rated games. Turn off Rated first.')
   }
 
   /** Starts a game with everyone as they sit. */
@@ -836,12 +858,17 @@ export class GameRoom extends DurableObject<Env> {
         // One seat an account: sitting elsewhere, from any device, moves them.
         const own = user ? r.seats.findIndex(s => s?.user === user.id) : -1
         const mine = this.tag(ws).seat ?? (own >= 0 ? (own as Color) : null)
-        if (r.seats[msg.seat] && mine !== msg.seat) throw new Refused('That seat is taken.')
+        const there = r.seats[msg.seat]
+        // Of ten seats, most are filled with bots: a person can have a bot's.
+        const swap = !!there?.bot && forTen(r.mode)
+        if (there && mine !== msg.seat && !swap) throw new Refused('That seat is taken.')
         const { was } = this.tag(ws)
         const old = mine !== null ? r.seats[mine] : null
         const token = old?.token ?? (was && !r.seats.some(s => s?.token === was) ? was : crypto.randomUUID())
         if (mine !== null) r.seats[mine] = null
         if (own >= 0) r.seats[own] = null
+        // Someone who already has a seat changes places with the bot.
+        if (swap && mine !== null) r.seats[mine] = there
         r.seats[msg.seat] = {
           name, token, awaySince: null, ...(user ? { user: user.id } : {}), ...(rated ? { rating: rated.rating, games: rated.games } : {}),
           ...(old?.push ? { push: old.push } : {}), ...(user?.reachable ? { reachable: true } : {}),
@@ -868,7 +895,9 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         this.seated(ws)
         if (!isMode(msg.mode)) return
-        if (r.variant === 'checkers' && !hasCheckers(msg.mode)) throw new Refused('There’s no 4D checkers: switch to chess first.')
+        if (r.variant === 'checkers' && !hasCheckers(msg.mode)) {
+          throw new Refused(`There’s no ${msg.mode === 'hyper' ? '4D checkers' : 'checkers for ten'}: switch to chess first.`)
+        }
         r.mode = msg.mode
         if (!ratable(r.mode)) r.rated = false
         this.reseat()
@@ -892,15 +921,22 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         const me = this.seated(ws)
         if (!isSeat(r.mode, msg.seat) || !isLevel(msg.level)) return
-        if (r.variant === 'checkers') throw new Refused('There are no checkers bots yet.')
-        if (r.rated) throw new Refused('Bots don’t play rated games. Turn off Rated first.')
+        this.allowBots()
         const old = r.seats[msg.seat]
         if (old && !old.bot) throw new Refused('That seat is taken.')
-        // A bot at another level is another player, as far as the running score goes.
-        r.seats[msg.seat] = {
-          name: BOT_NAMES[msg.level], token: old?.bot === msg.level ? old.token : crypto.randomUUID(), awaySince: null, bot: msg.level,
-          by: old?.by ?? r.seats[me]!.token,
+        this.addBot(msg.seat, msg.level, r.seats[me]!.token)
+        break
+      }
+      case 'bots': {
+        if (r.phase !== 'lobby') throw new Refused('The game has already started.')
+        const { token } = r.seats[this.seated(ws)]!
+        if (msg.level === null) {
+          r.seats = r.seats.map(s => (s?.bot ? null : s))
+          break
         }
+        if (!isLevel(msg.level)) return
+        this.allowBots()
+        for (const c of colorsOf(r.mode)) if (!r.seats[c]) this.addBot(c, msg.level, token)
         break
       }
       case 'unbot': {
@@ -1004,7 +1040,7 @@ export class GameRoom extends DurableObject<Env> {
         this.seated(ws)
         if (msg.on === true) {
           if (r.variant === 'checkers') throw new Refused('Checkers games are unrated.')
-          if (!ratable(r.mode)) throw new Refused('4D games are unrated.')
+          if (!ratable(r.mode)) throw new Refused(`${r.mode === 'hyper' ? '4D games' : 'Games for ten'} are unrated.`)
           if (r.seats.some(s => s?.bot)) throw new Refused('Bots don’t play rated games. Remove them first.')
           if (r.seats.some(s => s && !s.user)) throw new Refused('Everyone at the board must be signed in for a rated game.')
         }
@@ -1018,9 +1054,9 @@ export class GameRoom extends DurableObject<Env> {
         if (msg.variant === 'checkers') {
           if (r.seats.some(s => s?.bot)) throw new Refused('There are no checkers bots yet: remove the bots first.')
           r.rated = false
-          // 4D has no checkers: play it on the ordinary board instead, with the same two seats.
+          // Where there's no checkers, it's played on the board most like it that has.
           if (!hasCheckers(r.mode)) {
-            r.mode = 'duel'
+            r.mode = r.mode === 'hyper' ? 'duel' : r.mode === 'fives' ? 'teams' : 'ffa'
             this.reseat()
           }
         }

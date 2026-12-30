@@ -79,6 +79,8 @@ export type ClientMsg =
   | { t: 'costs'; spawn: SpawnCosts | null }
   | { t: 'bot'; seat: Color; level: Level }
   | { t: 'unbot'; seat: Color }
+  /** Puts a bot in every free seat, or with null, takes all the bots away. */
+  | { t: 'bots'; level: Level | null }
   // `as`: the bot runner plays for a bot's seat.
   | { t: 'spawn'; piece: Promo; to: number; as?: Color }
   /** Starts the game. A rated one needs everyone: this says you're ready (or, with `on: false`, not after all), and it starts once all are. */

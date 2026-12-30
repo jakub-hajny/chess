@@ -25,6 +25,22 @@
   --black-line: #d9cfe3;
   --black-accent: #9a8fa8;
   --last-move: #e0b93c;
+  /* Ten players. The dark ones have a lighter shade for the page around the board. */
+  --ten-white: #f8f4ea;
+  --ten-purple: #8b65c4;
+  --ten-purple-page: #b196e0;
+  --ten-orange: #f68400;
+  --ten-black: #2c2631;
+  --ten-black-page: #a69bb3;
+  --ten-teal: #1de0f2;
+  --ten-red: #de2f1b;
+  --ten-red-page: #ff7360;
+  --ten-yellow: #ffd311;
+  --ten-blue: #1b4faa;
+  --ten-blue-page: #7fa5ee;
+  --ten-pink: #e18db1;
+  --ten-green: #358355;
+  --ten-green-page: #62b983;
   /* 4D in 3D: the small boards' edges and the posts between them. */
   --board-edge: #8b7354;
   --post: rgba(189, 178, 200, 0.34);
@@ -34,7 +50,7 @@ html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; overflow-x: clip; }
 h1, h2 { font-family: Unbounded, Inter, system-ui, sans-serif; line-height: 1.05; margin: 0; }
 h1 { font-size: clamp(36px, 6vw, 52px); font-weight: 700; }
-h2 { font-size: 20px; font-weight: 500; line-height: 1.25; }
+h2 { font-size: 20px; font-weight: 500; line-height: 1.25; text-wrap: balance; }
 h3 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 p { margin: 0; }
 a { color: var(--accent); }
@@ -74,6 +90,7 @@ button, a, [role='radio'] { touch-action: manipulation; }
   display: grid; gap: 2px; text-align: start; background: transparent; border: 1.5px solid var(--line);
   border-radius: 12px; padding: 10px 12px;
 }
+.modes .mode { align-content: start; }
 .mode strong { font-size: 15px; }
 .mode span { font-size: 13px; color: var(--muted); line-height: 1.4; }
 .mode[aria-checked='true'] { border-color: var(--accent); background: rgba(239, 226, 198, 0.08); }
@@ -81,6 +98,7 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .clocks .mode { text-align: center; padding: 10px 4px; }
 .clocks .mode strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .premove-note { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: 14px; }
+.clocks.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .clocks.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .clocks.one { grid-template-columns: minmax(0, 1fr); }
 .clock-groups { display: grid; gap: 8px; }
@@ -113,6 +131,24 @@ button, a, [role='radio'] { touch-action: manipulation; }
 /* A finger on the board scrolls or zooms the page; on your own piece it drags it (Board.tsx stops the scroll there). */
 .board { display: block; width: 100%; height: 100%; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
 
+/* The long board for ten lies down, or stands up in a window taller than wide: Board.tsx turns the drawing by the same rule. */
+.hall { --across: 34; --up: 23; }
+@media (orientation: portrait) { .hall { --across: 23; --up: 34; } }
+.long-board { position: absolute; inset: 0; overflow: hidden; }
+.long-board > div { height: 100%; }
+/* Closer: big enough to tap, in a box to scroll around in. */
+.long-board.near { overflow: auto; border-radius: 6px; }
+.long-board.near > div { width: max(150%, calc(var(--across) * 36px)); height: auto; aspect-ratio: var(--across) / var(--up); }
+.long-board.near .board { touch-action: pan-x pan-y pinch-zoom; }
+.zoom {
+  position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg2); color: var(--ink);
+}
+.zoom:hover, .zoom[aria-pressed='true'] { border-color: var(--accent); }
+/* On the smallest phones, it would reach over the bay beside it. */
+@media (max-width: 360px) { .zoom { width: 36px; height: 36px; } }
+.tag text { font-family: Inter, system-ui, sans-serif; font-weight: 600; }
+
 /* Home */
 .my-games { max-width: 1240px; margin: 0 auto; padding: 8px 16px 0; display: grid; gap: 10px; }
 .my-games ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
@@ -131,6 +167,7 @@ button, a, [role='radio'] { touch-action: manipulation; }
   grid-template-areas: 'text' 'board';
 }
 .hero-board { grid-area: board; width: min(100%, 560px); justify-self: center; aspect-ratio: 1; }
+.hero-board.hall { aspect-ratio: var(--across) / var(--up); }
 .hero-text { grid-area: text; display: grid; gap: 18px; max-width: 520px; }
 .lede { font-size: 17px; color: var(--muted); max-width: 46ch; }
 .join { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
@@ -162,6 +199,11 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .board-col.hyper.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px - 40px)); }
 .board-col.hyper.d3 { --side: min(100%, calc((100dvh - 72px - 116px - 40px) * var(--ar))); }
 .board-col.hyper.d3.with-nav { --side: min(100%, calc((100dvh - 72px - 56px - 116px - 40px) * var(--ar))); }
+/* Ten players: no cards around the board, which is wider or taller than it's square. */
+.table.wide { max-width: 1700px; }
+.board-col.hall { --side: min(100%, calc((100dvh - 72px) * var(--across) / var(--up))); }
+.board-col.hall.with-nav { --side: min(100%, calc((100dvh - 72px - 56px) * var(--across) / var(--up))); }
+.board-wrap.hall { aspect-ratio: var(--across) / var(--up); }
 .board-name { font-weight: 600; letter-spacing: 0.02em; }
 .board-wrap { position: relative; width: var(--side); aspect-ratio: 1; container-type: inline-size; }
 .board-wrap.d3, .hero-board.d3 { aspect-ratio: var(--ar); }
@@ -230,11 +272,36 @@ button, a, [role='radio'] { touch-action: manipulation; }
 }
 .sit { font-weight: 600; font-size: 1.1em; }
 .dot { display: inline-block; flex: none; width: 0.6em; height: 0.6em; border-radius: 50%; margin-inline-end: 0.4em; border: 1.5px solid var(--muted); }
-.dot.on { background: var(--pc); border-color: var(--pc); }
+.dot.on { background: var(--dot, var(--pc)); border-color: var(--ring, var(--pc)); }
 .botmark { flex: none; width: 0.95em; height: 0.95em; margin-inline-end: 0.35em; color: var(--pc); }
 .bot-rows { display: grid; gap: 10px; }
 .bot-row { display: grid; gap: 6px; }
 .bot-seat { display: flex; align-items: center; font-size: 14px; color: var(--muted); }
+
+/* Ten players: a list beside the board, in place of cards around it. */
+.roster { padding: 10px 8px; gap: 12px; }
+.roster h3 { display: flex; gap: 8px; margin: 2px 8px 4px; }
+.side-score { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.roster ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.line {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 1px 8px; border: 1.5px solid transparent; border-radius: 8px;
+  background: none; color: var(--ink); font-size: 14px; text-align: start;
+}
+button.line:hover, .line[aria-pressed='true'] { background: var(--line); }
+.line.turn { border-color: var(--pc); background: color-mix(in srgb, var(--pc) 20%, transparent); }
+.line[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--accent); }
+.line.out { opacity: 0.55; }
+.line-mark { flex: none; display: flex; }
+.line .dot { width: 0.85em; height: 0.85em; margin: 0; }
+.line-color { flex: none; width: 3.5em; color: var(--muted); }
+.line-name { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line-name .muted, .line.free .line-name { font-weight: 400; color: var(--muted); }
+.line-status { flex: none; color: var(--pc); font-size: 13px; font-weight: 600; }
+.line.out .line-status { color: var(--muted); }
+.line-score { flex: none; min-width: 1.7em; text-align: end; font-variant-numeric: tabular-nums; }
+.line-score.best { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.line .clock { flex: none; align-self: auto; min-width: 4.1em; margin: 0; padding: 0 0.4em; font-size: 1em; }
+.line .link.small { flex: none; padding: 6px 0; font-size: 13px; }
 
 .promo {
   position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); background: var(--bg2);
@@ -268,11 +335,22 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .hnav.past .hnav-label { color: var(--accent); font-weight: 600; }
 .hnav.past .hnav-label small { font-weight: 400; font-size: 13px; }
 .hnav.past button:last-child { background: var(--accent); color: var(--bg); }
-@media (max-width: 480px) { .hnav-label small { display: none; } .hnav button { width: 44px; } }
+@media (max-width: 480px) {
+  .hnav-label { white-space: normal; line-height: 1.25; }
+  .hnav-label span { white-space: nowrap; }
+  .hnav-label small { display: none; }
+  .hnav button { width: 44px; }
+}
+@media (max-width: 360px) { .hnav button { width: 40px; } }
 
 /* Move table: one row per round, one column per player. */
 .history { gap: 6px; }
 .mt-row { display: grid; grid-template-columns: 1.9em repeat(var(--cols, 4), minmax(0, 1fr)); gap: 2px; align-items: center; }
+/* Ten players: the moves of a round one after another. */
+.mt-row.mt-flow { grid-template-columns: 1.9em minmax(0, 1fr); align-items: start; padding-block: 2px; }
+.mt-flow > div { display: flex; flex-wrap: wrap; gap: 0 2px; }
+.mt-flow .mt-n { padding-top: 6px; }
+.mt-flow .dot { width: 0.7em; height: 0.7em; margin-inline-end: 0.25em; }
 .sqn { white-space: nowrap; }
 .sqb { color: var(--muted); font-size: 0.86em; margin-right: 1px; }
 .rdot { display: inline-block; width: 0.5em; height: 0.5em; border-radius: 50%; margin: 0 0.15em 0.1em 0.05em; vertical-align: middle; }

@@ -2,16 +2,29 @@
 // the room, which is also the browser tab's title, and the moments that call
 // for a sound or a notification. The page and the server share it, so they
 // always agree.
-import { type Color, type Mode, colorName, colorsOf, listNames, scored } from './engine/index.ts'
+import { type Color, type Mode, colorName, colorsOf, forTen, scored, sideName, sided, teamOf } from './engine/index.ts'
 import type { RoomView } from './protocol.ts'
 
 /** The mode being played, or about to be. */
 export const modeOf = (room: RoomView): Mode => room.game?.mode ?? room.mode
+/** What a bot is called in a game: by its color among ten, where nine of them can have the same name. */
+export const botName = (mode: Mode, c: Color, name: string) => (forTen(mode) ? `${colorName(mode, c)} bot` : name)
 /** A player's name, or the color's while the seat is free. */
-export const who = (room: RoomView, c: Color) => room.seats[c]?.name || colorName(modeOf(room), c)
+export function who(room: RoomView, c: Color): string {
+  const s = room.seats[c]
+  return (s?.bot ? botName(modeOf(room), c, s.name) : s?.name) || colorName(modeOf(room), c)
+}
 const list = new Intl.ListFormat('en-GB')
-/** Several players' names: "Ben, Cleo and Dan". */
-export const people = (room: RoomView, cs: Color[]) => list.format(cs.map(c => who(room, c)))
+/** Several players by name: "Ben, Cleo and Dan". Of many, the first few: "Ben, Cleo and 7 bots", "Ben, Cleo, Dan and 5 others". */
+export function nameList(players: { name: string; bot: boolean }[]): string {
+  if (players.length < 4) return list.format(players.map(p => p.name))
+  const persons = players.filter(p => !p.bot)
+  const named = persons.length === 4 && players.length === 4 ? persons : persons.slice(0, 3)
+  const more = players.length - named.length
+  const rest = !more ? [] : [`${more} ${named.length === persons.length ? (more > 1 ? 'bots' : 'bot') : 'others'}`]
+  return list.format([...named.map(p => p.name), ...rest])
+}
+export const people = (room: RoomView, cs: Color[]) => nameList(cs.map(c => ({ name: who(room, c), bot: !!room.seats[c]?.bot })))
 /** Whether every seat is taken. */
 export const isFull = (room: { mode: Mode; seats: unknown[] }) => colorsOf(room.mode).every(c => room.seats[c])
 
@@ -25,10 +38,11 @@ export function headline(room: RoomView, seat: Color | null): string {
   }
   if (!g.result) return g.turn === seat ? 'Your move' : `${who(room, g.turn)} to move`
   const w = g.result.winners
-  if (seat !== null && w.includes(seat)) return w.length > 1 && scored(g.mode) ? 'You share the win' : 'You win!'
+  const sides = sided(g.mode)
+  if (seat !== null && w.includes(seat)) return w.length > 1 && scored(g.mode) && !sides ? 'You share the win' : 'You win!'
   if (!w.length) return 'Draw'
-  if (g.mode === 'teams') return `${listNames(g.mode, w)} win`
-  return w.length === 1 ? `${who(room, w[0])} wins` : `Tie: ${w.map(c => who(room, c)).join(', ')}`
+  if (sides) return `${sideName(g.mode, w[0])} ${g.mode === 'teams' ? 'win' : 'wins'}`
+  return w.length === 1 ? `${who(room, w[0])} wins` : `Tie: ${w.length < 4 ? w.map(c => who(room, c)).join(', ') : people(room, w)}`
 }
 
 /** A number of games won, with a half for a draw: 3, 2½, ½. */
@@ -36,23 +50,27 @@ const games = (n: number) => (n % 1 ? `${Math.floor(n) || ''}½` : String(n))
 
 /**
  * The running score between the players at the board, the reader's side first:
- * "Ana 3 – 2 Ben". Null until they've finished a game together.
+ * "Ana 3 – 2 Ben". Of ten, only those who have won are named. Null until
+ * they've finished a game together.
  */
 export function score(room: RoomView, seat: Color | null): string | null {
   const mode = modeOf(room)
   const points = colorsOf(mode).map(c => room.seats[c]?.points)
   if (points.some(p => p === undefined)) return null
   const of = (side: Color[]) => points[side[0]]!
-  const name = (side: Color[]) => side.map(c => who(room, c)).join(' & ')
-  const pairs = mode === 'teams' && points[0] === points[2] && points[1] === points[3]
-  const sides: Color[][] = pairs ? [[0, 2], [1, 3]] : colorsOf(mode).map(c => [c])
+  // Partners have won the same games, unless they've changed sides in the lobby.
+  const together = sided(mode) && colorsOf(mode).every(c => points[c] === points[c % 2])
+  const sides: Color[][] = together ? [teamOf(mode, 0), teamOf(mode, 1)] : colorsOf(mode).map(c => [c])
+  const name = (side: Color[]) =>
+    side.length > 2 ? (seat === null ? sideName(mode, side[0]) : side.includes(seat) ? 'Your side' : 'The others') : side.map(c => who(room, c)).join(' & ')
   if (sides.length === 2) {
     // Seats change with every rematch, so for those watching, whoever is ahead goes first.
     const flip = seat !== null ? sides[1].includes(seat) : of(sides[1]) > of(sides[0])
     const [a, b] = flip ? [sides[1], sides[0]] : sides
     return `${name(a)} ${games(of(a))} – ${games(of(b))} ${name(b)}`
   }
-  return 'Games won: ' + sides.toSorted((a, b) => of(b) - of(a)).map(s => `${name(s)} ${games(of(s))}`).join(', ')
+  const listed = sides.length > 4 ? sides.filter(s => of(s)) : sides
+  return 'Games won: ' + listed.toSorted((a, b) => of(b) - of(a)).map(s => `${name(s)} ${games(of(s))}`).join(', ')
 }
 
 /** Something a player is needed for, or should hear about. */

@@ -1,7 +1,7 @@
 // Turning engine scores into the analysis page's verdicts: marks for weak
 // moves, each player's tally, and the evaluation graph.
 import {
-  type Color, type GameState, type Mode, type MoveRecord, type Promo, type Snapshot, VALUES, colorsOf, partner, scored,
+  type Color, type GameState, type Mode, type MoveRecord, type Promo, type Snapshot, VALUES, allied, colorsOf, scored, sided,
 } from '../engine/index.ts'
 import type { Mark } from './marks.ts'
 import { type Action, DECIDED, sameAction } from './search.ts'
@@ -65,7 +65,7 @@ export function actionOf(m: MoveRecord): Action {
 /** The engine's view of a position where the game is over. */
 export function endLook(g: GameState): Look {
   const r = g.result
-  const won = !!r && r.winners.some(c => c === g.turn || (g.mode === 'teams' && c === partner(g.turn)))
+  const won = !!r && r.winners.some(c => allied(g.mode, c, g.turn))
   const lost = !!r && r.winners.length > 0 && !won
   const base = { best: null, played: null, depth: 0 }
   if (g.mode === 'duel') return { ...base, cp: won || lost ? null : 0, mate: won ? 1 : lost ? 0 : null }
@@ -135,19 +135,18 @@ export interface Graph {
   unit: 'chance' | 'pawns'
 }
 
-/** Points scored plus material still on the board, in pawns. */
-function standing(snap: Snapshot, c: Color, mode: Mode): number {
-  let v = scored(mode) ? snap.scores[c] : 0
-  if (!snap.active[c]) return v
-  for (const p of snap.board) if (p && p.c === c && !p.d) v += VALUES[p.t]
+/** Each player's points scored plus material still on the board, in pawns. */
+function standing(snap: Snapshot, mode: Mode): number[] {
+  const v = colorsOf(mode).map(c => (scored(mode) ? snap.scores[c] : 0))
+  for (const p of snap.board) if (p && !p.d && snap.active[p.c]) v[p.c] += VALUES[p.t]
   return v
 }
 
 /**
  * The evaluation graph. 1v1: White's chance of winning. Teams: the lead of
  * the first team (the second player's partner), in pawns; 4D: White's lead,
- * in pawns. Free-for-all and three players: each player's points plus
- * material, which needs no engine.
+ * in pawns. The points games need no engine: each player's points plus
+ * material, or in five against five the lead of the light side.
  */
 export function graph(mode: Mode, states: GameState[], snaps: Snapshot[], looks: (Look | undefined)[]): Graph {
   if (mode === 'duel') {
@@ -168,7 +167,13 @@ export function graph(mode: Mode, states: GameState[], snaps: Snapshot[], looks:
     })
     return { curves: [{ color: 0, values }], min: -10, max: 10, mid: 0, unit: 'pawns' }
   }
-  const curves = colorsOf(mode).map(c => ({ color: c, values: snaps.map(s => standing(s, c, mode)) }))
-  const top = Math.max(10, ...curves.flatMap(c => c.values))
-  return { curves, min: 0, max: Math.ceil(top / 10) * 10, mid: null, unit: 'pawns' }
+  const all = snaps.map(s => standing(s, mode))
+  /** The top of the scale: the next ten up. */
+  const above = (values: number[]) => Math.ceil(Math.max(10, ...values) / 10) * 10
+  if (sided(mode)) {
+    const values = all.map(vs => vs.reduce((sum, v, c) => (c % 2 ? sum - v : sum + v), 0))
+    const max = above(values.map(Math.abs))
+    return { curves: [{ color: 0, values }], min: -max, max, mid: 0, unit: 'pawns' }
+  }
+  return { curves: colorsOf(mode).map(c => ({ color: c, values: all.map(vs => vs[c]) })), min: 0, max: above(all.flat()), mid: null, unit: 'pawns' }
 }

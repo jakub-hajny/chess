@@ -6,18 +6,20 @@ import {
 import { type Action, DECIDED, sameAction } from '../ai/search.ts'
 import {
   type Color, type GameState, type Mode, type Promo, type Snapshot, PROMOS,
-  applyMove, colorName, geometry, inCheck, isMating, kingSquare, legalMovesFrom, listNames, replay, scored, spawnPiece, statesOf, toPgn, toSan, twoPlayer,
+  applyMove, colorName, forTen, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, roundLimit, roundOf, scored, sideName, sided, spawnPiece,
+  statesOf, toPgn, toSan, twoPlayer,
 } from '../engine/index.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
 import { BoardOf, ViewBar } from './Board3D.tsx'
 import { useBoardView } from './boardView.ts'
-import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
+import { OUT_SHORT, accentOf, colorVars, fillOf, lineOf } from './colors.ts'
 import { EvalGraph } from './EvalGraph.tsx'
 import { HistoryNav, MoveLabel, MoveTable } from './History.tsx'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
-import { BOARD_LABEL, MODE_LINE, placeOf } from './layout.ts'
+import { BOARD_LABEL, MODE_LINE, names, placeOf, trailOf } from './layout.ts'
+import { Roster } from './Roster.tsx'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 /** A position reached by trying moves, shown the way the board shows a moment of the game. */
@@ -52,9 +54,6 @@ function MoveName({ g, action }: { g: GameState; action: Action }) {
   return <span className="move-name"><MoveLabel mode={g.mode} m={r.m} mate={r.mate} /></span>
 }
 
-const TEAM_A = listNames('teams', [0, 2])
-const TEAM_B = listNames('teams', [1, 3])
-
 /** The engine's opinion of a position, in words. */
 function evalText(g: GameState, look: Look, name: (c: Color) => string): string {
   if (g.result) return g.result.reason
@@ -75,14 +74,17 @@ function evalText(g: GameState, look: Look, name: (c: Color) => string): string 
       if (Math.abs(lead) < 20) return 'About even.'
       return `${side} ahead by ${(Math.abs(lead) / 100).toFixed(1)} pawns.`
     }
-    case 'teams': {
-      const lead = g.turn === 0 || g.turn === 2 ? cp : -cp
-      const team = lead > 0 ? TEAM_A : TEAM_B
-      if (Math.abs(lead) > DECIDED) return `${team} can force a win.`
+    case 'teams':
+    case 'fives': {
+      const lead = g.turn % 2 === 0 ? cp : -cp
+      const side = sideName(g.mode, lead > 0 ? 0 : 1)
+      if (Math.abs(lead) > DECIDED) return `${side} can force a win.`
       if (Math.abs(lead) < 20) return 'About even.'
-      return `${team} ahead by ${(Math.abs(lead) / 100).toFixed(1)} pawns.`
+      return `${side} ahead by ${(Math.abs(lead) / 100).toFixed(1)} pawns.`
     }
     default:
+      // In the last round, being decided is about points, not kings.
+      if (roundLimit(g.mode) === roundOf(g)) return ''
       if (cp > DECIDED) return `${name(g.turn)} can force a checkmate.`
       if (cp < -DECIDED) return `${name(g.turn)} can’t save their king.`
       return ''
@@ -108,6 +110,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   const { game } = stored
   const mode = game.mode
   const G = geometry(mode)
+  const ten = forTen(mode)
   const total = game.history.length
   const name = (c: Color) => stored.names[c] || colorName(mode, c)
   const states = useMemo(() => statesOf(game), [game])
@@ -144,6 +147,8 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   const shown = tip ?? states[view]
   const snap = tip ? snapOf(tip) : snaps[view]
   const [viewer, setViewer] = useState<Color>(stored.seat ?? 0)
+  // Ten players: the one whose pieces are picked out on the board.
+  const [spot, setSpot] = useState<Color | null>(null)
   // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
   const [look3, setLook3] = useBoardView()
   const [cam, setCam] = useState(DEFAULT_CAM)
@@ -230,18 +235,20 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   })
 
   const n = G.colors.length
-  const plates = G.colors.map(c => {
-    const place = placeOf(mode, (c - viewer + n) % n)
+  const stateOf = (c: Color) => {
     const out = !snap.active[c] ? (tip ?? game).out[c] : null
     const toMove = snap.turn === c
-    let status = ''
-    if (out) status = OUT_SHORT[out.reason]
-    else if (toMove) status = snap.checked.includes(kingSquare(snap.board, c)) ? 'In check' : 'To move'
+    return { out, toMove, status: out ? OUT_SHORT[out.reason] : !toMove ? '' : snap.checked.includes(kingSquare(snap.board, c)) ? 'In check' : 'To move' }
+  }
+  const plates = G.colors.flatMap(c => {
+    const place = placeOf(mode, (c - viewer + n) % n)
+    if (place === null) return []
+    const { out, toMove, status } = stateOf(c)
     return {
       top: place === 'strip top',
       below: place === 'strip',
       el: (
-        <div key={c} className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={{ '--pc': accentOf(mode, c) } as React.CSSProperties}>
+        <div key={c} className={`plate ${place}${toMove ? ' turn' : ''}${out ? ' out' : ''}`} style={colorVars(mode, c)}>
           <span className="pcolor"><span className="pclabel">{colorName(mode, c)}</span></span>
           <span className="pname" title={name(c)}>{name(c)}</span>
           {scored(mode) && <span className="score">{snap.scores[c]}</span>}
@@ -275,10 +282,19 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
         onSquare={s => {
           if (promo) return
           if (selected !== null && mine(selected) && play(selected, s)) return
+          const p = shown.board[s]
+          setSpot(ten && selected === null && p && !p.d && p.c !== shown.turn && p.c !== spot ? p.c : null)
           setSelected(mine(s) && s !== selected ? s : null)
         }}
-        onDragStart={s => setSelected(s)}
+        onDragStart={s => {
+          setSelected(s)
+          setSpot(null)
+        }}
         onDrop={(from, to) => play(from, to)}
+        names={ten ? G.colors.map(name) : undefined}
+        turn={snap.turn}
+        trail={ten && !line ? trailOf(game, view, stored.seat ?? null) : undefined}
+        spot={spot}
       />
       {plates.filter(p => !p.top && !p.below).map(p => p.el)}
       {promo && (
@@ -308,11 +324,11 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
         {!stored.code && stored.back && (
           <a href={stored.back} onClick={e => { e.preventDefault(); navigate(stored.back!) }}>Back to your game</a>
         )}
-        <button className="secondary small" onClick={() => setViewer(v => G.colors[(G.colors.indexOf(v) + 1) % n])}>Turn the board</button>
+        <button className="secondary small" onClick={() => setViewer(v => G.colors[(v + (ten ? n / 2 : 1)) % n])}>Turn the board</button>
         <AccountButton />
       </header>
 
-      <div className="table">
+      <div className={`table${ten ? ' wide' : ''}`}>
         <div className={`board-col ${G.kind}${d3 ? ' d3' : ''} with-nav`} style={{ '--ar': ASPECT } as React.CSSProperties}>
           {plates.filter(p => p.top).map(p => p.el)}
           {mode !== 'duel' ? boardEl : (
@@ -342,6 +358,12 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
         <aside className="panel">
           {intro}
           <Summary game={game} name={name} engine={engine} done={done} of={states.length} />
+          {ten && (
+            <Roster mode={mode} me={stored.seat ?? null} spot={spot} onSpot={setSpot} lines={G.colors.map(c => {
+              const { out, toMove, status } = stateOf(c)
+              return { name: name(c), out: !!out, turn: toMove, status, score: snap.scores[c] }
+            })} />
+          )}
           <Position
             mode={mode} shown={shown} look={look} name={name} line={line}
             move={!line && view > 0 ? { i: view - 1, verdict: verdicts[view - 1], before: states[view - 1], lookBefore: looks[view - 1] } : null}
@@ -350,8 +372,10 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
             mode={mode} graph={graph} at={line ? line.from : view} names={name} marks={marks} onGo={goTo}
             moverOf={i => game.history[i].color}
             title={mode === 'duel' ? 'White’s chance of winning' : mode === 'hyper' ? 'White’s lead, in pawns'
-              : mode === 'teams' ? `${TEAM_A}’s lead, in pawns` : 'Points plus material, in pawns'}
-            curveName={c => (twoPlayer(mode) ? 'White' : mode === 'teams' ? TEAM_A : name(c))}
+              : mode === 'teams' ? `${sideName(mode, 0)}’s lead, in pawns`
+              : mode === 'fives' ? 'Light’s lead in points plus material' : 'Points plus material, in pawns'}
+            curveName={c => (twoPlayer(mode) ? 'White' : sided(mode) ? sideName(mode, 0) : name(c))}
+            stress={mode === 'ten' ? [spot ?? stored.seat ?? viewer, ...(game.result?.winners ?? [])] : undefined}
           />
           <Tallies mode={mode} tallies={tallies} name={name} />
           <MoveTable game={game} names={name} at={line ? line.from : view} onGo={goTo} marks={marks} />
@@ -371,13 +395,13 @@ function Summary({ game, name, engine, done, of }: {
   const w = r?.winners ?? []
   const outcome = !r ? 'Unfinished'
     : !w.length ? 'Draw'
-    : mode === 'teams' ? `${listNames(mode, w)} won`
-    : w.length === 1 ? `${name(w[0])} won` : `Tie: ${w.map(name).join(', ')}`
+    : sided(mode) ? `${sideName(mode, w[0])} won`
+    : w.length === 1 ? `${name(w[0])} won` : `Tie: ${w.length < 4 ? w.map(name).join(', ') : names(w.map(name))}`
   return (
     <div className="card">
       <h2>{outcome}</h2>
       {r && <p>{r.reason}</p>}
-      <p className="muted">{MODE_LINE[mode]} · {geometry(mode).colors.map(name).join(' vs ')}</p>
+      <p className="muted">{MODE_LINE[mode]}{!forTen(mode) && ` · ${geometry(mode).colors.map(name).join(' vs ')}`}</p>
       {done < of && (
         <>
           <progress value={done} max={of} aria-label="Analysis progress" />
@@ -445,7 +469,7 @@ function Tallies({ mode, tallies, name }: { mode: Mode; tallies: ReturnType<type
         </thead>
         <tbody>
           {geometry(mode).colors.map(c => (
-            <tr key={c} style={{ '--pc': accentOf(mode, c) } as React.CSSProperties}>
+            <tr key={c} style={colorVars(mode, c)}>
               <th scope="row"><i className="dot on" />{name(c)}</th>
               {MARKS.map(m => <td key={m}>{tallies[c].counts[m]}</td>)}
               <td>{tallies[c].avg === null ? '–' : tallies[c].avg.toFixed(2)}</td>

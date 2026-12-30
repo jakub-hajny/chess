@@ -1,4 +1,4 @@
-import type { Board, Color, Mode, PieceType } from './board.ts'
+import { type Board, type Color, type Mode, type PieceType, allied } from './board.ts'
 import { type Geometry, geometry } from './geometry.ts'
 
 export type { Mode } from './board.ts'
@@ -34,18 +34,14 @@ export interface Position {
 
 export const PROMOS: Promo[] = ['Q', 'R', 'B', 'N']
 
-export const partner = (c: Color) => ((c + 2) % 4) as Color
-
 /** Colors whose pieces can check `me` and whose pieces `me` may capture. */
 export function opponents(pos: Position, me: Color): Color[] {
-  return geometry(pos.mode).colors.filter(c => c !== me && pos.active[c] && !(pos.mode === 'teams' && c === partner(me)))
+  return geometry(pos.mode).colors.filter(c => pos.active[c] && !allied(pos.mode, me, c))
 }
 
 function canCapture(pos: Position, me: Color, s: number): boolean {
   const p = pos.board[s]
-  if (!p) return false
-  if (p.d) return true
-  return p.c !== me && !(pos.mode === 'teams' && p.c === partner(me))
+  return !!p && (!!p.d || !allied(pos.mode, me, p.c))
 }
 
 function attackers(G: Geometry, board: Board, s: number, by: readonly Color[]): Color[] {

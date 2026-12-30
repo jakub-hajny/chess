@@ -96,6 +96,18 @@ function ChessRules() {
         </ul>
       </section>
       <section>
+        <h3>Ten players</h3>
+        <ul>
+          <li>Ten armies stand in bays along the walls of a long hall: three on each long side, two on each short one. White moves first, from the middle of the bottom, then play goes clockwise. The board is turned so that you’re at the bottom or on the left; on a phone it stands upright. The button in its corner shows it closer.</li>
+          <li>Every king starts in a row of its own behind the rest of its army, so there is no castling. Pawns march straight across the hall and promote on their sixth step onto the floor, on the row tinted for you.</li>
+          <li>Captures and mates score as in free-for-all, and you can spend points on new pieces if spawning is on. Checkmate, stalemate, resigning or running out of time knocks you out, but your points still count.</li>
+          <li>The game ends after 25 rounds, or earlier if only one player is left or everyone still in agrees. The most points win.</li>
+          <li>5v5 teams: White, Orange, Teal, Yellow and Pink are the light side, and Purple, Black, Red, Blue and Green the dark one, so you always sit between two opponents. Your side can’t check you or take your pieces. Each side’s points are added together, and a side with no one left loses.</li>
+          <li>Thin lines on the board show the moves made since your last turn. Press a player in the list, or one of their pieces, to pick out their whole army.</li>
+          <li>Games for ten are unrated.</li>
+        </ul>
+      </section>
+      <section>
         <h3>4D chess</h3>
         <ul>
           <li>White against Black on a board with four directions instead of two: sixteen small 4×4 boards. They’re drawn in 3D as four towers, A to D, each a stack of four boards with board 1 at the bottom; drag them to turn them, and pinch to zoom on a phone. Under the board you can switch to a flat view, with the boards in a 4 by 4 grid.</li>
@@ -112,7 +124,7 @@ function ChessRules() {
         <ul>
           <li>Any free seat can take a bot, easy, medium or hard. At least one person has to play.</li>
           <li>Bots think in the browser of a player at the board: whoever added them, or another player if they leave. With no one there, the bots wait.</li>
-          <li>A bot agrees to a draw in 1v1 or teams when it isn’t ahead. In a points game it agrees to end only when it’s leading. Once only bots are left in a points game, the game ends and the highest score wins.</li>
+          <li>A bot agrees to a draw in 1v1 or teams when it isn’t ahead. In a points game it agrees to end only when it’s leading, or when only kings are left and no one can afford a piece. Once only bots are left in a points game, the game ends and the highest score wins.</li>
           <li>
             The 1v1 bot is <a href="https://stockfishchess.org/" target="_blank" rel="noreferrer">Stockfish</a>, free software under the GPL
             (<a href="https://github.com/official-stockfish/Stockfish" target="_blank" rel="noreferrer">source</a>,

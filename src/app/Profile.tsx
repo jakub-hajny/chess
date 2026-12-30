@@ -1,7 +1,7 @@
 // A player's profile at /u/NAME: their finished games, and on your own
 // profile, your account settings.
 import { useEffect, useState } from 'react'
-import { PROVISIONAL_GAMES, START_RATING } from '../engine/index.ts'
+import { PROVISIONAL_GAMES, START_RATING, sided } from '../engine/index.ts'
 import type { GameSummary, Profile as ProfileData } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { NotifySwitch } from './AlertCard.tsx'
@@ -130,7 +130,7 @@ function Ratings({ data, mine }: { data: ProfileData; mine: boolean }) {
 
 function outcome(g: GameSummary): ['won' | 'lost' | 'draw', string] {
   if (!g.result.winners.length) return ['draw', 'Draw']
-  if (g.result.winners.includes(g.color)) return ['won', g.result.winners.length > 1 && g.mode !== 'teams' ? 'Shared win' : 'Won']
+  if (g.result.winners.includes(g.color)) return ['won', g.result.winners.length > 1 && !sided(g.mode) ? 'Shared win' : 'Won']
   return ['lost', 'Lost']
 }
 

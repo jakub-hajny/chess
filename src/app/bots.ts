@@ -2,12 +2,12 @@
 // thinks in a Web Worker and sends each move for the bot's seat. The server
 // checks a bot's move like anyone else's.
 import { Brain } from '../ai/brain.ts'
-import type { Color } from '../engine/index.ts'
+import { type Color, type Mode, forTen } from '../engine/index.ts'
 import { play, send, turnKey, useRoom } from './net.ts'
 import { reloadIfUpdated } from './update.ts'
 
-/** Bots take at least this long over a move, so their moves don't flash past. */
-const MIN_MOVE_MS = 600
+/** Bots take at least this long over a move, so their moves don't flash past. Among ten, where up to nine move in a row, a little less. */
+const minMoveMs = (mode: Mode) => (forTen(mode) ? 350 : 600)
 /** A bot that couldn't choose a move tries again after this long. */
 const RETRY_MS = 3000
 
@@ -43,7 +43,7 @@ export function runBots() {
     brain
       .move(g, level, Date.now() + skew)
       .then(async action => {
-        const wait = MIN_MOVE_MS - (Date.now() - started)
+        const wait = minMoveMs(g.mode) - (Date.now() - started)
         if (wait > 0) await new Promise(r => setTimeout(r, wait))
         if (!stillOn(key)) return
         if (action.kind === 'move') play({ t: 'move', from: action.from, to: action.to, ...(action.promo ? { promo: action.promo } : {}), as: color })

@@ -10,8 +10,9 @@
 export const SIZE = 14
 export const SQUARES = SIZE * SIZE
 
-/** 0 Red (bottom), 1 Blue (left), 2 Yellow (top), 3 Green (right): clockwise turn order. */
-export type Color = 0 | 1 | 2 | 3
+/** A player, by their place in the turn order. How many there are depends on the board, up to ten. */
+export type Color = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+/** On this board: 0 Red (bottom), 1 Blue (left), 2 Yellow (top), 3 Green (right), clockwise. */
 export const COLORS: readonly Color[] = [0, 1, 2, 3]
 export const COLOR_NAMES = ['Red', 'Blue', 'Yellow', 'Green'] as const
 
@@ -22,21 +23,30 @@ export type Variant = 'chess' | 'checkers'
 
 /**
  * What kind of game: four players on the cross board, free-for-all or in
- * teams; ordinary chess for two (`duel`); or three players on the six-sided
- * board (`tri`), free-for-all; or 4D chess for two on a 4×4×4×4 board
- * (`hyper`).
+ * teams; ordinary chess for two (`duel`); three players on the six-sided
+ * board (`tri`), free-for-all; 4D chess for two on a 4×4×4×4 board
+ * (`hyper`); or ten players in a long hall, free-for-all (`ten`) or five
+ * against five (`fives`).
  */
-export type Mode = 'ffa' | 'teams' | 'duel' | 'tri' | 'hyper'
-export const MODES: readonly Mode[] = ['ffa', 'teams', 'duel', 'tri', 'hyper']
+export type Mode = 'ffa' | 'teams' | 'duel' | 'tri' | 'hyper' | 'ten' | 'fives'
+export const MODES: readonly Mode[] = ['ffa', 'teams', 'duel', 'tri', 'hyper', 'ten', 'fives']
 export const isMode = (v: unknown): v is Mode => MODES.includes(v as Mode)
+/** The two modes for ten players. */
+export const forTen = (mode: Mode) => mode === 'ten' || mode === 'fives'
 /** Modes scored with points for captures and mates. */
-export const scored = (mode: Mode) => mode === 'ffa' || mode === 'tri'
+export const scored = (mode: Mode) => mode === 'ffa' || mode === 'tri' || forTen(mode)
+/** Modes played by two sides, who take turns: every other seat is on the same one. */
+export const sided = (mode: Mode) => mode === 'teams' || mode === 'fives'
+/** Whether two players are on the same side: partners, or one and the same. */
+export const allied = (mode: Mode, a: Color, b: Color) => a === b || (sided(mode) && (a - b) % 2 === 0)
 /** White against Black, where the game ends when one of them is out: ordinary chess and 4D chess. */
 export const twoPlayer = (mode: Mode) => mode === 'duel' || mode === 'hyper'
-/** Modes a game can be rated in: all but 4D, where skill at ordinary chess barely carries over. */
-export const ratable = (mode: Mode) => mode !== 'hyper'
-/** Modes that can be played as checkers: all but 4D. */
-export const hasCheckers = (mode: Mode) => mode !== 'hyper'
+/** Modes a game can be rated in: not 4D, where skill at ordinary chess barely carries over, nor with ten, where luck decides too much. */
+export const ratable = (mode: Mode) => mode !== 'hyper' && !forTen(mode)
+/** Modes that can be played as checkers: those on the ordinary, the cross and the six-sided board. */
+export const hasCheckers = (mode: Mode) => mode !== 'hyper' && !forTen(mode)
+/** With ten, a game ends after this many turns each: otherwise it could go on for hundreds of moves with little happening. Null for no limit. */
+export const roundLimit = (mode: Mode): number | null => (forTen(mode) ? 25 : null)
 
 export interface Piece {
   /** Owner. */
@@ -66,13 +76,13 @@ export const isSquare = (s: number) => s >= 0 && s < SQUARES && onBoard(rowOf(s)
 /** All 160 playable squares. */
 export const ALL_SQUARES: readonly number[] = Array.from({ length: SQUARES }, (_, i) => i).filter(isSquare)
 
-/** Board square of local (rank, file) for a player. */
+/** Board square of local (rank, file) for one of the four players. */
 export function fromLocal(color: Color, lr: number, lf: number): number {
   switch (color) {
     case 0: return sq(lr, lf)
     case 1: return sq(13 - lf, lr)
     case 2: return sq(13 - lr, 13 - lf)
-    case 3: return sq(lf, 13 - lr)
+    default: return sq(lf, 13 - lr)
   }
 }
 
@@ -84,7 +94,7 @@ export function toLocal(color: Color, s: number): [number, number] {
     case 0: return [r, c]
     case 1: return [c, 13 - r]
     case 2: return [13 - r, 13 - c]
-    case 3: return [13 - c, r]
+    default: return [13 - c, r]
   }
 }
 

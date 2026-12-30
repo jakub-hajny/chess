@@ -1,9 +1,9 @@
-import { type Board, type Color, type PieceType, scored, twoPlayer } from './board.ts'
+import { type Board, type Color, type PieceType, allied, roundLimit, scored, sided, twoPlayer } from './board.ts'
 import { checkersMoves, checkersSetup } from './checkers.ts'
-import { colorName, geometry } from './geometry.ts'
+import { colorName, geometry, sideName, teamOf } from './geometry.ts'
 import {
   type Mode, type Position, type Promo, PROMOS, attackersOf, hasLegalMove, inCheck, isAttacked, kingSquare,
-  legalMovesFrom, opponents, partner, playOnBoard,
+  legalMovesFrom, opponents, playOnBoard,
 } from './moves.ts'
 
 export type OutReason = 'checkmate' | 'stalemate' | 'kingCaptured' | 'resigned' | 'removed' | 'timeout' | 'noPieces' | 'noMoves'
@@ -14,7 +14,7 @@ export interface Clock {
   inc: number
 }
 
-/** Pieces a player can spawn with points, and what each costs (free-for-all only). */
+/** Pieces a player can spawn with points, and what each costs (games with points only). */
 export type SpawnCosts = Record<Promo, number>
 export const SPAWN_TYPES = PROMOS
 
@@ -34,7 +34,7 @@ export interface MoveRecord {
   promo?: Promo
   castle?: 'K' | 'Q'
   captured?: PieceType
-  /** Points scored by this move (free-for-all), not counting a king capture's 20. */
+  /** Points scored by this move (games with points), not counting a king capture's 20. */
   points: number
   /** Players left in check by this move. */
   checks: Color[]
@@ -94,9 +94,26 @@ export const VALUES: Record<PieceType, number> = { P: 1, N: 3, B: 3, R: 5, Q: 9,
 export const MATE_POINTS = 20
 export const CLAIM_LEAD = 20
 
+/** Everyone a player plays against, in or out. */
+const rivals = (g: { mode: Mode }, c: Color) => colorsOf(g).filter(d => !allied(g.mode, c, d))
 /** One value per player. */
 const each = <T>(g: { mode: Mode }, v: T): T[] => geometry(g.mode).colors.map(() => v)
 const colorsOf = (g: { mode: Mode }) => geometry(g.mode).colors
+
+/**
+ * A copy to change. The moves already played never change, so the copy shares
+ * them: a bot makes one for every move it considers, and in a game of
+ * hundreds of moves, copying those too would take most of its time.
+ */
+const copy = (g: GameState): GameState => ({ ...structuredClone({ ...g, history: [] }), history: g.history.slice() })
+
+/** How many turns a player has had. */
+export const turnsOf = (g: GameState, c: Color) => g.history.reduce((n, m) => n + (m.color === c ? 1 : 0), 0)
+/** The round being played, counted from 1: everyone still in has one turn in each. */
+export const roundOf = (g: GameState): number => turnsOf(g, g.turn) + 1
+
+/** The points of a player's whole side, added together. */
+export const sideScore = (mode: Mode, scores: number[], c: Color): number => teamOf(mode, c).reduce((sum: number, d) => sum + scores[d], 0)
 
 export function newGame(mode: Mode, clock: Clock | null = null, at = 0, spawn: SpawnCosts | null = null): GameState {
   const m = { mode }
@@ -138,15 +155,24 @@ export function newCheckers(mode: Mode, clock: Clock | null = null, at = 0): Gam
 
 export const isCheckers = (g: { variant?: string }) => g.variant === 'checkers'
 
-export const teamOf = (c: Color): Color[] => [c, partner(c)].sort() as Color[]
-
-/** Highest score wins; on a tie, whoever stayed in the game longest. */
-function finishByScore(g: GameState, reason: string) {
+/**
+ * Ends a points game, for the reason given. The highest score wins; on a tie,
+ * whoever stayed in the game longest. Between two sides, the one with more
+ * points together wins, and a tie is a draw.
+ */
+function finishByScore(g: GameState, why: string) {
+  if (sided(g.mode)) {
+    const [a, b] = ([0, 1] as Color[]).map(c => sideScore(g.mode, g.scores, c))
+    g.result = a === b
+      ? { winners: [], reason: `${why} Both sides have ${a} point${a === 1 ? '' : 's'}.` }
+      : { winners: teamOf(g.mode, a > b ? 0 : 1), reason: `${why} ${sideName(g.mode, 0)} has ${a} point${a === 1 ? '' : 's'}, ${sideName(g.mode, 1)} ${b}.` }
+    return
+  }
   const best = Math.max(...g.scores)
   const top = colorsOf(g).filter(c => g.scores[c] === best)
   const stayed = (c: Color) => (g.active[c] ? Infinity : g.out[c]!.ply)
   const longest = Math.max(...top.map(stayed))
-  g.result = { winners: top.filter(c => stayed(c) === longest), reason }
+  g.result = { winners: top.filter(c => stayed(c) === longest), reason: `${why} Highest score wins.` }
 }
 
 /**
@@ -191,15 +217,17 @@ function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
     } else g.result = { winners: [other], reason: `${text}.` }
     return
   }
-  if (g.mode === 'teams') {
-    if (reason === 'stalemate') g.result = { winners: [], reason: `Draw: ${text}.` }
-    else {
-      g.result = { winners: teamOf(((color + 1) % 4) as Color), reason: `${text}.` }
+  if (sided(g.mode)) {
+    // In 2v2 the first one out decides it.
+    if (g.mode === 'teams') g.result = reason === 'stalemate' ? { winners: [], reason: `Draw: ${text}.` } : { winners: rivals(g, color), reason: `${text}.` }
+    // Five against five goes on while each side has someone left. Points don't save a side with no one: it might have given up while ahead.
+    else if (!teamOf(g.mode, color).some(c => g.active[c])) {
+      g.result = { winners: rivals(g, color), reason: `${text}. No one is left on the ${sideName(g.mode, color).toLowerCase()} side.` }
     }
     return
   }
   const left = colorsOf(g).filter(c => g.active[c])
-  if (left.length <= 1) finishByScore(g, `${text}. Highest score wins.`)
+  if (left.length <= 1) finishByScore(g, `${text}.`)
 }
 
 const OUT_TEXT: Record<OutReason, string> = {
@@ -225,8 +253,10 @@ function checkersOut(g: GameState, color: Color, reason: OutReason) {
     return
   }
   g.board = g.board.map(p => (p && p.c === color ? null : p))
-  if (g.mode === 'teams') {
-    if (!g.active[partner(color)]) g.result = { winners: teamOf(((color + 1) % 4) as Color), reason: `${text}, and both of their side are out.` }
+  if (sided(g.mode)) {
+    if (!teamOf(g.mode, color).some(c => g.active[c])) {
+      g.result = { winners: rivals(g, color), reason: `${text}, and both of their side are out.` }
+    }
     return
   }
   const left = colorsOf(g).filter(c => g.active[c])
@@ -242,11 +272,26 @@ function mateCredit(g: GameState, color: Color): Color | undefined {
 }
 
 /**
+ * After the last round, the points decide. Whoever stands checkmated by then
+ * would only be out on their next turn, which never comes: so that's settled
+ * first, and a mate in the last round counts like any other.
+ */
+function finalCount(g: GameState, rounds: number) {
+  const all = colorsOf(g)
+  for (const c of [...all.slice(g.turn), ...all.slice(0, g.turn)]) {
+    if (g.active[c] && inCheck(g, c) && !hasLegalMove(g, c) && !canSpawnNow(g, c)) eliminate(g, c, 'checkmate', mateCredit(g, c))
+    if (g.result) return
+  }
+  finishByScore(g, `Round ${rounds} was the last.`)
+}
+
+/**
  * Pass the turn clockwise to the next player still in. A player with no legal
  * moves is checkmated (if in check) or stalemated, and the turn moves on.
  */
 function advanceTurn(g: GameState) {
   const n = colorsOf(g).length
+  const rounds = roundLimit(g.mode)
   for (let i = 0; i < n && !g.result; i++) {
     let next = g.turn
     do {
@@ -259,6 +304,7 @@ function advanceTurn(g: GameState) {
       eliminate(g, next, g.board.some(p => p?.c === next) ? 'noMoves' : 'noPieces')
       continue
     }
+    if (rounds !== null && turnsOf(g, next) >= rounds) return finalCount(g, rounds)
     if (hasLegalMove(g, next) || canSpawnNow(g, next)) return
     if (inCheck(g, next)) eliminate(g, next, 'checkmate', mateCredit(g, next))
     else eliminate(g, next, 'stalemate')
@@ -348,7 +394,7 @@ export function applyMove(g0: GameState, color: Color, input: { from: number; to
   if (!options.length) throw new RuleError('That move is not allowed.')
   const m = options.find(o => o.promo === (input.promo ?? 'Q')) ?? options[0]
 
-  const g = structuredClone(g0)
+  const g = copy(g0)
   const timing = stopClock(g, color, at)
   const captured = g.board[m.ep ?? m.to]
   g.board = playOnBoard(g.mode, g.board, m)
@@ -409,7 +455,7 @@ export function applyCheckersMove(g0: GameState, color: Color, path: number[], a
     throw new RuleError(legal[0]?.takes.length ? 'You must take: captures are compulsory.' : 'That move is not allowed.')
   }
 
-  const g = structuredClone(g0)
+  const g = copy(g0)
   const timing = stopClock(g, color, at)
   const from = m.path[0]
   const to = m.path.at(-1)!
@@ -504,7 +550,7 @@ export function spawnPiece(g0: GameState, color: Color, input: { piece: Promo; t
   if (!spawnSquares(g0, color).includes(input.to)) throw new RuleError('You can’t place a piece there.')
   checkTime(g0, color, at)
 
-  const g = structuredClone(g0)
+  const g = copy(g0)
   const timing = stopClock(g, color, at)
   g.board[input.to] = { c: color, t: input.piece }
   g.agreed = each(g, false)
@@ -530,7 +576,7 @@ function charge(g: GameState, c: Color, at: number | undefined) {
 
 function leave(g0: GameState, color: Color, reason: 'resigned' | 'removed' | 'timeout', at?: number): GameState {
   guard(g0, color)
-  const g = structuredClone(g0)
+  const g = copy(g0)
   eliminate(g, color, reason)
   if (!g.result && g.turn === color) advanceTurn(g)
   if (g.result || g.turn !== g0.turn) charge(g, g0.turn, at)
@@ -560,40 +606,40 @@ export function flag(g: GameState, at: number): GameState {
 /** Toggle a player's agreement to end the game now. When everyone still in agrees, it ends. */
 export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number): GameState {
   guard(g0, color)
-  const g = structuredClone(g0)
+  const g = copy(g0)
   g.agreed[color] = on
   if (colorsOf(g).every(c => !g.active[c] || g.agreed[c])) {
     charge(g, g.turn, at)
     if (!scored(g.mode)) g.result = { winners: [], reason: 'Draw by agreement.' }
     else if (isCheckers(g)) g.result = { winners: colorsOf(g).filter(c => g.active[c]), reason: 'Ended by agreement: the players still in share the win.' }
-    else finishByScore(g, 'Ended by agreement. Highest score wins.')
+    else finishByScore(g, 'Ended by agreement.')
   }
   return g
 }
 
 /** Free-for-all with two players left: the one leading by 20+ points may end the game. */
 export function canClaimEnd(g: GameState, color: Color): boolean {
-  if (g.result || !scored(g.mode) || isCheckers(g) || !g.active[color]) return false
+  if (g.result || !scored(g.mode) || sided(g.mode) || isCheckers(g) || !g.active[color]) return false
   const left = colorsOf(g).filter(c => g.active[c])
   if (left.length !== 2) return false
   const other = left.find(c => c !== color)!
   return g.scores[color] - g.scores[other] >= CLAIM_LEAD
 }
 
-/** Ends a points game now: highest score wins. */
-export function endByScore(g0: GameState, reason: string, at?: number): GameState {
+/** Ends a points game now, for the reason given: highest score wins. */
+export function endByScore(g0: GameState, why: string, at?: number): GameState {
   if (g0.result || !scored(g0.mode)) return g0
-  const g = structuredClone(g0)
+  const g = copy(g0)
   charge(g, g.turn, at)
-  finishByScore(g, reason)
+  finishByScore(g, why)
   return g
 }
 
 export function claimEnd(g0: GameState, color: Color, at?: number): GameState {
   if (!canClaimEnd(g0, color)) throw new RuleError('You need a 20-point lead with two players left.')
-  const g = structuredClone(g0)
+  const g = copy(g0)
   charge(g, g.turn, at)
-  finishByScore(g, `${colorName(g.mode, color)} ended the game with a ${CLAIM_LEAD}+ point lead. Highest score wins.`)
+  finishByScore(g, `${colorName(g.mode, color)} ended the game with a ${CLAIM_LEAD}+ point lead.`)
   return g
 }
 
