@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { type Need, glanceOf, isFull, modeOf, needOf } from '../src/alerts.ts'
+import { type Need, glanceOf, isFull, modeOf, needOf, newsId } from '../src/alerts.ts'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
   PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
@@ -93,6 +93,8 @@ interface Tag {
   was?: string
   /** No one seems to be looking at the page: it's in a background tab, the phone is locked, or it hasn't been touched for a while. */
   hidden?: true
+  /** The latest news that this page says it has shown. */
+  seen?: string
 }
 
 const IDLE_MS = 7 * 24 * 3600 * 1000
@@ -114,6 +116,9 @@ const HERE_MS = 20_000
 /** A seat that exists in this mode: 4 for the cross board, 2 for 1v1, 3 for the six-sided board. */
 const isSeat = (mode: Mode, v: unknown): v is Color => Number.isInteger(v) && (v as number) >= 0 && (v as number) < colorsOf(mode).length
 const isSquareIndex = (mode: Mode, v: unknown): v is number => Number.isInteger(v) && !!geometry(mode).isCell[v as number]
+
+/** What a page says it has shown, to be kept with its connection, which has little room. */
+const seenIn = (news: unknown) => (typeof news === 'string' ? { seen: news.slice(0, 200) } : {})
 
 class Refused extends Error {}
 
@@ -209,8 +214,8 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
-  async webSocketClose(ws: WebSocket, _code: number, _reason: string, wasClean: boolean) {
-    await this.dropped(ws, wasClean)
+  async webSocketClose(ws: WebSocket) {
+    await this.dropped(ws)
     try {
       ws.close(1000, 'bye')
     } catch {
@@ -219,7 +224,7 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket) {
-    await this.dropped(ws, false)
+    await this.dropped(ws)
   }
 
   /**
@@ -268,7 +273,6 @@ export class GameRoom extends DurableObject<Env> {
     this.count()
     this.file()
     this.tell()
-    this.see()
     await this.save()
     this.broadcast()
     if (await this.flush()) this.broadcast()
@@ -391,25 +395,30 @@ export class GameRoom extends DurableObject<Env> {
     s.shown = Date.now()
   }
 
-  /** Notes who has seen how the game ended. True if that's anyone new. */
-  private see(): boolean {
+  /** Notes that a player has seen how the game ended, once a page of theirs has shown it. True if that's new. */
+  private see(ws: WebSocket): boolean {
     const r = this.room!
-    if (r.phase !== 'playing' || !r.game?.result) return false
-    const now = r.seats.filter((s, i) => s && s.saw !== r.round && this.watched(i))
-    for (const s of now) s!.saw = r.round
-    return now.length > 0
+    const { seat, seen } = this.tag(ws)
+    if (seat === null || r.phase !== 'playing' || !r.game?.result) return false
+    const s = r.seats[seat]
+    const need = needOf(this.view(), seat)
+    if (!s || !need || s.saw === r.round || newsId(need) !== seen) return false
+    s.saw = r.round
+    return true
   }
 
   /**
-   * A player may have missed what was last left to one of their pages, if that
-   * was after the last sign of them there. Unless they're looking at another,
-   * they get a notification after all. True if so.
+   * A player goes from one of their pages. They've missed what was last left
+   * to it if the page hasn't said that it showed it, as when they went just
+   * before it got there, or if it came after they last `touched` the page.
+   * Unless they're looking at another, they get a notification after all.
+   * True if so.
    */
-  private missed(ws: WebSocket, seat: Color, lastSeen: number): boolean {
+  private missed(ws: WebSocket, seat: Color, touched = Infinity): boolean {
     const s = this.room!.seats[seat]
-    if (!s?.shown || s.shown <= lastSeen || this.watched(seat, ws)) return false
+    if (!s?.shown || this.watched(seat, ws)) return false
     const need = needOf(this.view(ws), seat)
-    if (!need) return false
+    if (!need || (newsId(need) === this.tag(ws).seen && s.shown <= touched)) return false
     delete s.told?.[need.kind]
     delete s.saw
     this.notify(s)
@@ -536,8 +545,8 @@ export class GameRoom extends DurableObject<Env> {
     const { hidden: _, ...tag } = this.tag(ws)
     const away = typeof idle === 'number'
     ws.serializeAttachment({ ...tag, ...(away ? { hidden: true } : {}) } satisfies Tag)
-    if (!away) return this.see()
-    return idle > HERE_MS && tag.seat !== null && this.missed(ws, tag.seat, Date.now() - idle)
+    if (!away) return this.see(ws)
+    return tag.seat !== null && this.missed(ws, tag.seat, idle > HERE_MS ? Date.now() - idle : undefined)
   }
 
   private view(except?: WebSocket): RoomView {
@@ -666,8 +675,8 @@ export class GameRoom extends DurableObject<Env> {
       const heard = this.heardAt(ws)
       if (heard === null || Date.now() - heard < this.silent) continue
       any = true
-      const { seat } = this.tag(ws)
-      if (seat !== null) this.missed(ws, seat, heard)
+      const { seat, hidden } = this.tag(ws)
+      if (seat !== null && !hidden) this.missed(ws, seat)
       ws.close(4001, 'No sign of life')
       if (seat !== null && r.seats[seat] && !this.online(seat, ws)) this.away(r.seats[seat], heard)
     }
@@ -705,15 +714,17 @@ export class GameRoom extends DurableObject<Env> {
     return true
   }
 
-  /** A connection has gone: closed by the page, or else broken off, perhaps before the page could show the latest. */
-  private async dropped(ws: WebSocket, closed: boolean) {
+  /** A connection has gone: closed by the page, or broken off. */
+  private async dropped(ws: WebSocket) {
     const r = this.room
     if (!r) return
-    const { seat } = this.tag(ws)
-    if (seat !== null && !closed) this.missed(ws, seat, this.heardAt(ws) ?? Date.now())
-    if (seat !== null && r.seats[seat] && !this.online(seat, ws)) {
-      this.away(r.seats[seat], Date.now())
-      await this.save()
+    const { seat, hidden } = this.tag(ws)
+    if (seat !== null && r.seats[seat]) {
+      // What's new is never left to a page in the background, so nothing is missed when that goes.
+      const missed = !hidden && this.missed(ws, seat)
+      const left = !this.online(seat, ws)
+      if (left) this.away(r.seats[seat], Date.now())
+      if (missed || left) await this.save()
     }
     this.broadcast(ws)
   }
@@ -785,7 +796,7 @@ export class GameRoom extends DurableObject<Env> {
     switch (msg.t) {
       case 'hello': {
         // Who this is takes a moment to look up, and they may look away meanwhile.
-        ws.serializeAttachment({ seat: null } satisfies Tag)
+        ws.serializeAttachment({ seat: null, ...seenIn(msg.seen) } satisfies Tag)
         this.look(ws, msg.idle)
         // While the database is down, no one can be looked up, but the seat's own token still gets a player back to it.
         const user = msg.session === undefined ? null : await userOf(this.env, msg.session).catch(e => {
@@ -806,6 +817,7 @@ export class GameRoom extends DurableObject<Env> {
           s.awaySince = null
           if (user && s.user === user.id) this.reach(s, user.reachable)
           this.place(ws, seat as Color, s.token)
+          this.see(ws)
         } else {
           this.place(ws, null, null)
         }
@@ -1018,6 +1030,10 @@ export class GameRoom extends DurableObject<Env> {
       case 'look':
         // No one else needs to know.
         if (this.look(ws, msg.idle)) await this.save(false)
+        return
+      case 'seen':
+        ws.serializeAttachment({ ...this.tag(ws), ...seenIn(msg.news) } satisfies Tag)
+        if (this.see(ws)) await this.save(false)
         return
       case 'notify': {
         const { token, user } = r.seats[this.seated(ws)]!

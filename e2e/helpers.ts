@@ -1,4 +1,5 @@
 import { type Page, expect } from '@playwright/test'
+import { needOf, newsId } from '../src/alerts.ts'
 import { type Color, type Mode, parseSquare } from '../src/engine/index.ts'
 import type { ClientMsg, PushSub, RoomView, ServerMsg } from '../src/protocol.ts'
 import { GAME_SERVER, PUSH_SERVICE } from '../playwright.config.ts'
@@ -46,6 +47,8 @@ export async function caller(code: string, hello: Omit<Extract<ClientMsg, { t: '
     seat: () => seat!,
     token: () => token!,
     move: (from: string, to: string) => send({ t: 'move', from: parseSquare(from, room!.mode), to: parseSquare(to, room!.mode) }),
+    /** Says that what's new has been shown to them, as a page does by itself. */
+    seen: () => send({ t: 'seen', news: newsId(needOf(room!, seat!)!) }),
     ping: () => ws.send('ping'),
     close: () => ws.close(),
   }
@@ -102,6 +105,31 @@ export async function join(page: Page, code: string, name: string, color: string
 export async function resign(page: Page) {
   await page.getByRole('button', { name: 'Resign…' }).click()
   await page.getByRole('button', { name: 'Yes, resign' }).click()
+}
+
+/** Lets a page's connection be slow: `slow(true)` holds up what the server says to it, until `slow(false)`. To be called before the page opens a room. */
+export async function slowLine(page: Page) {
+  let held: (() => void)[] | null = null
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer()
+    let open = true
+    ws.onClose(() => {
+      open = false
+      void server.close()
+    })
+    server.onMessage(m => {
+      const pass = () => {
+        if (open) ws.send(m)
+      }
+      if (held) held.push(pass)
+      else pass()
+    })
+  })
+  return (slow: boolean) => {
+    const all = held ?? []
+    held = slow ? [] : null
+    for (const pass of all) pass()
+  }
 }
 
 /** For accounts that only exist in the tests' own database. */

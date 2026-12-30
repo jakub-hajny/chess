@@ -69,6 +69,9 @@ export interface Need {
   body: string
 }
 
+/** Tells one piece of news from another in the same room. */
+export const newsId = (need: Need) => `${need.kind} ${need.key}`
+
 /** What a player should know right now, if anything. */
 export function needOf(room: RoomView, seat: Color): Need | null {
   const me = room.seats[seat]

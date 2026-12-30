@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { needOf, newsId } from '../alerts.ts'
 import { type Color, type Mode, type Variant, legalMovesFrom } from '../engine/index.ts'
 import { type ClientMsg, PING, PONG, type RoomView, type ServerMsg } from '../protocol.ts'
 import { reloadIfUpdated } from './update.ts'
@@ -210,6 +211,20 @@ function look() {
   if (looking() === looked || ws?.readyState !== WebSocket.OPEN) return
   looked = !looked
   ws.send(JSON.stringify({ t: 'look', ...idle() } satisfies ClientMsg))
+  tellSeen()
+}
+
+/** The latest news in this room that the page has told the server it has shown. */
+let seen: string | null = null
+
+/** Tells the server when the player has been shown what's new for them. If they leave before that, it sends a notification. */
+function tellSeen() {
+  const { room, seat } = useRoom.getState()
+  if (!room || seat === null || !known || !looking() || ws?.readyState !== WebSocket.OPEN) return
+  const need = needOf(room, seat)
+  if (!need || newsId(need) === seen) return
+  seen = newsId(need)
+  ws.send(JSON.stringify({ t: 'seen', news: seen } satisfies ClientMsg))
 }
 
 function touch() {
@@ -247,7 +262,7 @@ function open(code: string) {
     retries = 0
     looked = looking()
     sock.send(JSON.stringify({
-      t: 'hello', token: store.get('seat:' + code) ?? undefined, session: store.get('session') ?? undefined, ...idle(),
+      t: 'hello', token: store.get('seat:' + code) ?? undefined, session: store.get('session') ?? undefined, ...idle(), seen: seen ?? undefined,
     } satisfies ClientMsg))
     ask()
   }
@@ -263,6 +278,7 @@ function open(code: string) {
       heard = true
       useRoom.setState({ room: m.room, conn: 'open', skew: m.room.now - Date.now(), ...moved })
       moved = null
+      tellSeen()
       // The turn it was for is over: the move arrived, or came too late.
       if (!m.room.game || m.room.game.result || turnKey(m.room) !== unsentFor) useRoom.setState({ unsent: null })
       if (known) playPremove()
@@ -308,6 +324,7 @@ function open(code: string) {
 export function connect(code: string) {
   disconnect()
   retries = 0
+  seen = null
   useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null, premove: null, unsent: null })
   wanted = code
   open(code)

@@ -1,6 +1,6 @@
 import { type BrowserContext, type Locator, type Page, expect, test } from '@playwright/test'
 import type { PushSub } from '../src/protocol.ts'
-import { caller, device, host, newRoom, play } from './helpers.ts'
+import { caller, device, host, newRoom, play, slowLine } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -117,6 +117,92 @@ test('a guest turns notifications on, leaves the page, and hears when it’s the
   await expect(box(page)).not.toBeChecked()
   await expect(box(page)).toBeEnabled()
   ben.close()
+})
+
+test('news still on its way to the page when you look away or leave comes as a notification', async ({ page, context }) => {
+  await allow(context)
+  const slow = await slowLine(page)
+  const laptop = await device()
+  await subscribeAs(page, laptop.sub)
+  const code = await host(page)
+  const ben = await caller(code)
+  ben.send({ t: 'sit', seat: 1, name: 'Ben' })
+  ben.send({ t: 'clock', clock: null })
+  await flip(box(page), true)
+  await expect.poll(() => ben.room().seats[0]!.reachable).toBe(true)
+  ben.send({ t: 'start' })
+  await expect(page).toHaveTitle('Your move · Crossboard')
+  await play(page, 'e2', 'e4')
+  await expect(page).toHaveTitle('Ben to move · Crossboard')
+
+  // They turn to another tab just before Ben's move gets to this one.
+  slow(true)
+  ben.move('e7', 'e5')
+  await expect.poll(() => ben.room().game!.turn).toBe(0)
+  await setVisible(page, false)
+  await expect.poll(laptop.titles).toEqual(['Your move'])
+  slow(false)
+  await setVisible(page, true)
+  await play(page, 'g1', 'f3')
+  await expect(page).toHaveTitle('Ben to move · Crossboard')
+
+  // And they leave just before the next one does.
+  slow(true)
+  ben.move('b8', 'c6')
+  await expect.poll(() => ben.room().game!.turn).toBe(0)
+  await page.getByRole('link', { name: 'Crossboard' }).click()
+  await expect.poll(laptop.titles).toEqual(['Your move', 'Your move'])
+
+  // But what the page has shown them isn't news any more, however soon they go.
+  slow(false)
+  await page.goto(`/g/${code}`)
+  await play(page, 'f1', 'c4')
+  await expect.poll(() => ben.room().game!.turn).toBe(1)
+  ben.move('f8', 'c5')
+  await expect(page).toHaveTitle('Your move · Crossboard')
+  await page.getByRole('link', { name: 'Crossboard' }).click()
+  await expect.poll(() => ben.room().seats[0]!.online).toBe(false)
+  // Longer than a notification is held back.
+  await new Promise(done => setTimeout(done, 2500))
+  expect(await laptop.titles()).toEqual(['Your move', 'Your move'])
+  ben.close()
+})
+
+test('what a player has seen isn’t sent when a page of theirs goes later on', async () => {
+  const phone = await device()
+  const code = await newRoom('duel')
+  const [ana, ben] = [await caller(code), await caller(code)]
+  ana.send({ t: 'sit', seat: 0, name: 'Ana' })
+  ben.send({ t: 'sit', seat: 1, name: 'Ben' })
+  ben.send({ t: 'notify', sub: phone.sub })
+  ana.send({ t: 'clock', clock: null })
+  await expect.poll(() => ana.room().clock).toBeNull()
+  await expect.poll(() => ana.room().seats[1]?.reachable).toBe(true)
+  ana.send({ t: 'start' })
+  await expect.poll(() => ana.room().phase).toBe('playing')
+  ana.move('e2', 'e4')
+  await expect.poll(() => ben.room().game?.turn).toBe(1)
+  ben.seen()
+
+  // His page goes to the background, and its connection is replaced there, as when a laptop has been asleep.
+  const token = ben.token()
+  ben.send({ t: 'look', idle: 1000 })
+  const hidden = await caller(code, { token, idle: 5000 })
+  ben.close()
+  hidden.close()
+  await expect.poll(() => ana.room().seats[1]!.online).toBe(false)
+  // Back on screen it's replaced again, and he's gone before it has said anything but hello.
+  const back = await caller(code, { token, seen: 'move 1:1' })
+  back.close()
+  await expect.poll(() => ana.room().seats[1]!.online).toBe(false)
+  // Longer than a notification is held back.
+  await new Promise(done => setTimeout(done, 2500))
+  expect(await phone.titles()).toEqual([])
+
+  // Still, he hears of what comes next.
+  ana.send({ t: 'agree', on: true })
+  await expect.poll(phone.titles).toEqual(['Ana offers a draw'])
+  ana.close()
 })
 
 test('a signed-in player’s notifications go with the account, whatever they do on the way', async ({ page, context }) => {
@@ -346,6 +432,8 @@ test('someone who’s away but gets notifications can be waited for', async ({ p
   await expect(page).toHaveTitle('Your move · Crossboard')
   await play(page, 'e2', 'e4')
   await expect(page).toHaveTitle('Ben to move · Crossboard')
+  await expect.poll(() => ben.room().game!.turn).toBe(1)
+  ben.seen()
   ben.close()
   await expect(page.getByText('Ben is away, but gets a notification when it’s their move.')).toBeVisible()
   await expect(page.getByText('If they’re not back, you can remove them in 24 h.')).toBeVisible()

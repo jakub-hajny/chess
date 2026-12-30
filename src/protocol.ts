@@ -70,8 +70,8 @@ export interface PushSub {
 }
 
 export type ClientMsg =
-  // token: this browser's seat in the room. session: who is signed in, if anyone. idle: as in `look`.
-  | { t: 'hello'; token?: string; session?: string; idle?: number }
+  // token: this browser's seat in the room. session: who is signed in, if anyone. idle: as in `look`. seen: the latest `seen` from before the page had to connect again.
+  | { t: 'hello'; token?: string; session?: string; idle?: number; seen?: string }
   | { t: 'sit'; seat: Color; name: string }
   | { t: 'stand' }
   | { t: 'mode'; mode: Mode }
@@ -101,6 +101,8 @@ export type ClientMsg =
    * no one has touched it for a while. `idle` is how long ago they last did (ms).
    */
   | { t: 'look'; idle?: number }
+  /** The page has shown the player this news (its `newsId`) while they were looking. If they go before it says so, they've missed it. */
+  | { t: 'seen'; news: string }
   /** Where a guest's notifications go. Null if they're off, or go with the account of someone signed in: the server looks there again. */
   | { t: 'notify'; sub: PushSub | null }
 

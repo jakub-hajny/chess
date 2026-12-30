@@ -97,16 +97,18 @@ test('news left to a page is sent after all if no one seems to have been there t
   ana.send({ t: 'start' })
   ana.move('e2', 'e4')
   await turn(ben, 1)
-  // Ben touched the page moments ago, so he'll have seen the move.
+  // Ben's page has shown the move, and he touched it moments ago, so he'll have seen it.
+  ben.seen()
   ben.send({ t: 'look', idle: 3000 })
   await quiet()
   expect(await phone.got()).toEqual([])
   ben.send({ t: 'look' })
   ben.move('e7', 'e5')
   await turn(ana, 0)
-  // This time the phone was on the table, and has locked itself.
+  // This time it showed it too, but the phone was on the table, and has locked itself.
   ana.move('d2', 'd4')
   await turn(ben, 1)
+  ben.seen()
   ben.send({ t: 'look', idle: 30_000 })
   await expect.poll(phone.titles).toEqual(['Your move'])
   // Once is enough.
@@ -190,8 +192,7 @@ test('a phone that lost its connection without a word gets a notification once t
   await new Promise(r => setTimeout(r, 50))
   for (const { ana } of [one, two]) ana.move('e2', 'e4')
   await turn(two.ben, 1)
-  await new Promise(r => setTimeout(r, 50))
-  two.ben.ping()
+  two.ben.seen()
   await quiet()
   expect(await one.phone.got()).toEqual([])
   // The server gives a silent page 15 s here.

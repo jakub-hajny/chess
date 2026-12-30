@@ -3,7 +3,7 @@ import { type Page, expect, test } from '@playwright/test'
 import type { Clock, Color, Mode } from '../src/engine/index.ts'
 import type { MyGames } from '../src/protocol.ts'
 import { DATABASE } from '../playwright.config.ts'
-import { api, caller, host, newName, newRoom, play, signIn, signUp } from './helpers.ts'
+import { api, caller, host, newName, newRoom, play, signIn, signUp, slowLine } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -129,6 +129,18 @@ test('a game that ended while you were away is listed until you’ve seen how, a
   await expect(list(page)).toHaveCount(0)
 })
 
+test('a game that ends just as you leave is news too', async ({ page }) => {
+  const slow = await slowLine(page)
+  const ben = await startWithBen(await host(page))
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  // The result is still on its way to the page when they go.
+  slow(true)
+  ben.send({ t: 'resign' })
+  await expect.poll(() => !!ben.room().game!.result).toBe(true)
+  await home(page)
+  await expect.poll(() => games(page)).toEqual(['You win! | 1v1 against Ben'])
+})
+
 test('a game that ends in a tab you aren’t looking at is news until you are', async () => {
   const code = await newRoom('duel')
   const ana = await caller(code)
@@ -140,6 +152,21 @@ test('a game that ends in a tab you aren’t looking at is news until you are', 
   ben.send({ t: 'resign' })
   await expect.poll(() => !!ana.room().game!.result).toBe(true)
   expect(await titles()).toEqual(['You win!'])
+  ana.send({ t: 'look' })
+  ana.seen()
+  await expect.poll(titles).toEqual([])
+
+  // The next one ends on a page that's on screen, but it turns out that no one had touched it for a minute.
+  ana.send({ t: 'again' })
+  ben.send({ t: 'again' })
+  await expect.poll(() => ana.room().round).toBe(2)
+  ben.send({ t: 'resign' })
+  await expect.poll(() => !!ana.room().game!.result).toBe(true)
+  ana.seen()
+  await expect.poll(titles).toEqual([])
+  ana.send({ t: 'look', idle: 60_000 })
+  await expect.poll(titles).toEqual(['You win!'])
+  // The page had shown it already, so it's enough that they're back.
   ana.send({ t: 'look' })
   await expect.poll(titles).toEqual([])
 })
