@@ -140,6 +140,58 @@ test('accounts: a signed-in player gets their seat back on another device', asyn
   await expect(page.getByRole('button', { name: 'Black Sit here' })).toBeVisible()
 })
 
+test('accounts: a page at a player’s seat goes along when they move, even signed out, and doesn’t get whoever sits there next', async () => {
+  const name = uniqueName('fay')
+  const session = (await api('POST', '/auth/signup', undefined, { name, key: key('one seat an account') })).body!.token as string
+  const code = await newRoom('ten')
+  // One of their browsers has seat 2, and is signed out since. In the other they sat down as a guest, and sign in now.
+  const first = await caller(code, { session })
+  first.send({ t: 'sit', seat: 2, name: '' })
+  await expect.poll(first.seat).toBe(2)
+  first.close()
+  const signedOut = await caller(code, { token: first.token() })
+  expect(signedOut.seat()).toBe(2)
+  const guest = await caller(code)
+  guest.send({ t: 'sit', seat: 1, name: 'Guest' })
+  await expect.poll(guest.seat).toBe(1)
+  guest.close()
+  const other = await caller(code, { token: guest.token(), session })
+  expect(other.seat()).toBe(1)
+
+  const taken = () => other.room().seats.flatMap((s, c) => (s ? [`${c} ${s.name}`] : []))
+  other.send({ t: 'sit', seat: 7, name: '' })
+  await expect.poll(taken).toEqual([`7 ${name}`])
+  await expect.poll(signedOut.seat).toBe(7)
+  expect(signedOut.token()).toBe(other.token())
+  // Dan takes the free seat, and the browser that had it can't give it up for him.
+  const dan = await caller(code)
+  dan.send({ t: 'sit', seat: 2, name: 'Dan' })
+  await expect.poll(taken).toEqual(['2 Dan', `7 ${name}`])
+  signedOut.send({ t: 'stand' })
+  await expect.poll(taken).toEqual(['2 Dan'])
+  expect(dan.seat()).toBe(2)
+  for (const c of [signedOut, other, dan]) c.close()
+})
+
+test('accounts: a profile opens however many people they’ve played', async () => {
+  const name = uniqueName('gus')
+  await api('POST', '/auth/signup', undefined, { name, key: key('popular') })
+  // Thirteen games for ten: 117 other players, whose accounts are gone.
+  const rows = Array.from({ length: 13 }, (_, g) => {
+    const others = Array.from({ length: 9 }, (_, i) => `json_object('name', 'P${g}x${i}', 'user', '${name}-${g}-${i}')`)
+    return `('${name}-${g}', 'ten', ${Date.now() - g}, json_array(json_object('name', '${name}', 'user', (SELECT id FROM users WHERE name = '${name}')), ${others.join(', ')}), '{"winners":[0],"reason":"Test."}', '{}')`
+  })
+  execFileSync('npx', ['wrangler', 'd1', 'execute', 'crossboard', '--local', '--persist-to', DATABASE, '--command',
+    `INSERT INTO games (id, mode, ended, players, result, record) VALUES ${rows.join(', ')};
+     INSERT INTO game_players (game_id, user_id, color, ended) SELECT g.id, u.id, 0, g.ended FROM games g JOIN users u ON u.name = '${name}' WHERE g.id LIKE '${name}-%';`], { stdio: 'pipe' })
+  const { status, body } = await api('GET', `/users/${name}`)
+  expect(status).toBe(200)
+  const games = body!.games as { players: { name: string; account?: true }[] }[]
+  expect(games).toHaveLength(13)
+  expect(games[12].players).toHaveLength(10)
+  expect(games[12].players.slice(0, 2)).toEqual([{ name, account: true }, { name: 'Deleted player', deleted: true }])
+})
+
 /** What the page sends in place of a password. */
 const key = (s: string) => Buffer.from(s.padEnd(32, '.').slice(0, 32)).toString('base64url')
 

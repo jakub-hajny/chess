@@ -533,3 +533,17 @@ test('the server takes a bot’s move only from the player running the bots', as
   await expect.poll(() => ben.room()?.botRunner).toBe(1)
   ben.ws.close()
 })
+
+test('a message that makes no sense changes nothing, and a name doesn’t end in half an emoji', async () => {
+  const res = await fetch(`http://localhost:${GAME_SERVER}/rooms`, { method: 'POST', body: JSON.stringify({ mode: 'duel' }) })
+  const { code } = (await res.json()) as { code: string }
+  const ana = await rawSocket(code)
+  for (const odd of [null, 7, 'sit', [], {}, { t: 'sit' }, { t: 'sit', seat: 9, name: 'Ana' }]) ana.send(odd as object)
+  for (const name of [undefined, null, 5, { toString: 1 }, ['Ana'], '   ']) ana.send({ t: 'sit', seat: 0, name })
+  await expect.poll(() => ana.errors).toEqual(Array(6).fill('Enter your name first.'))
+  expect(ana.room()!.seats.filter(s => s)).toEqual([])
+  // Twenty characters fit, and this emoji counts as two.
+  ana.send({ t: 'sit', seat: 0, name: `${'a'.repeat(19)}😀` })
+  await expect.poll(() => ana.room()!.seats[0]?.name).toBe('a'.repeat(19))
+  ana.ws.close()
+})

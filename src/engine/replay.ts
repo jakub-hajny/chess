@@ -99,15 +99,16 @@ export function replay(g: GameState): Snapshot[] {
  * The full game state after each number of moves (index k has k moves played),
  * replayed by the rules, for looking at old positions with an engine. Clocks are
  * left out. Players who left without a move (resigned, ran out of time, were
- * removed) leave at the same point; a leave that ended the game is skipped, so
- * the last position can still be played on from.
+ * removed) leave at the same point, in the same order: whoever is next may
+ * stand checkmated by someone who only leaves after that. A leave that ended
+ * the game is skipped, so the last position can still be played on from.
  */
 export function statesOf(g: GameState): GameState[] {
   const left = (ply: number) =>
     geometry(g.mode).colors.filter(c => {
       const o = g.out[c]
       return !!o && o.ply === ply && (o.reason === 'resigned' || o.reason === 'removed' || o.reason === 'timeout')
-    })
+    }).sort((a, b) => (g.out[a]!.nth ?? 0) - (g.out[b]!.nth ?? 0))
   let s = newGame(g.mode, null, 0, g.spawn)
   const states: GameState[] = []
   for (let k = 0; ; k++) {

@@ -271,6 +271,26 @@ describe('free-for-all', () => {
     expect(g.result?.reason).toMatch(/agreement/)
     expect(g.result?.winners).toEqual([0, 1, 2, 3])
   })
+
+  it('ends too when the only one who hadn’t agreed leaves, on turn or off', () => {
+    const minute = { base: 60_000, inc: 0 }
+    for (const [last, turn] of [[3, 0], [0, 1]] as [Color, Color][]) {
+      let g = newGame('ffa', minute, 1_000)
+      g.scores = [1, 7, 2, 7]
+      for (const c of COLORS) if (c !== last) g = agreeEnd(g, c, true, 2_000)
+      expect(g.result).toBeNull()
+      const end = resign(g, last, 11_000)
+      expect(end.result).toEqual({ winners: last === 3 ? [1] : [1, 3], reason: 'Ended by agreement. Highest score wins.' })
+      expect(end.turn).toBe(turn)
+      // Only the player on turn has used any time: 10 seconds.
+      expect(end.time).toEqual([50_000, 60_000, 60_000, 60_000])
+      expect(removePlayer(g, last, 11_000).result).toEqual(end.result)
+    }
+    const out = agreeEnd(agreeEnd(agreeEnd(newGame('ffa', minute, 1_000), 1, true), 2, true), 3, true)
+    expect(flag(out, 61_000).result?.reason).toMatch(/agreement/)
+    // Someone still in hasn't agreed: it goes on.
+    expect(resign(agreeEnd(newGame('ffa'), 0, true), 3).result).toBeNull()
+  })
 })
 
 describe('teams', () => {

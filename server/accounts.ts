@@ -247,7 +247,8 @@ async function showPlayers(env: Env, rows: PlayerRow[][]): Promise<SavedPlayer[]
   const ids = [...new Set(rows.flat().flatMap(p => (p.user ? [p.user] : [])))]
   const alive = new Set<string>()
   if (ids.length) {
-    const found = await env.DB.prepare(`SELECT id FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all<{ id: string }>()
+    // Sent as one list: a query takes at most 100 values, and a page of games for ten can have more players than that.
+    const found = await env.DB.prepare('SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all<{ id: string }>()
     for (const r of found.results) alive.add(r.id)
   }
   return rows.map(ps => ps.map(p => {

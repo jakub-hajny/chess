@@ -24,6 +24,8 @@ export interface Out {
   by?: Color
   /** Number of moves played when it happened. */
   ply: number
+  /** How many were out before: the order of those who left between the same two moves. Absent in games from before this was kept. */
+  nth?: number
 }
 
 export interface MoveRecord {
@@ -197,7 +199,7 @@ export function standings(g: GameState): number[] {
 function eliminate(g: GameState, color: Color, reason: OutReason, by?: Color) {
   if (!g.active[color]) return
   g.active[color] = false
-  g.out[color] = by === undefined ? { reason, ply: g.history.length } : { reason, by, ply: g.history.length }
+  g.out[color] = { reason, ...(by === undefined ? {} : { by }), ply: g.history.length, nth: g.out.filter(o => o).length }
   g.agreed[color] = false
   if (isCheckers(g)) return checkersOut(g, color, reason)
   // In 1v1 the game is over, so the loser's pieces keep their color.
@@ -580,6 +582,8 @@ function leave(g0: GameState, color: Color, reason: 'resigned' | 'removed' | 'ti
   eliminate(g, color, reason)
   if (!g.result && g.turn === color) advanceTurn(g)
   if (g.result || g.turn !== g0.turn) charge(g, g0.turn, at)
+  // They may have been the last one who hadn't agreed to end it.
+  endIfAgreed(g, at)
   return g
 }
 
@@ -608,13 +612,16 @@ export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number):
   guard(g0, color)
   const g = copy(g0)
   g.agreed[color] = on
-  if (colorsOf(g).every(c => !g.active[c] || g.agreed[c])) {
-    charge(g, g.turn, at)
-    if (!scored(g.mode)) g.result = { winners: [], reason: 'Draw by agreement.' }
-    else if (isCheckers(g)) g.result = { winners: colorsOf(g).filter(c => g.active[c]), reason: 'Ended by agreement: the players still in share the win.' }
-    else finishByScore(g, 'Ended by agreement.')
-  }
+  endIfAgreed(g, at)
   return g
+}
+
+function endIfAgreed(g: GameState, at: number | undefined) {
+  if (g.result || !colorsOf(g).every(c => !g.active[c] || g.agreed[c])) return
+  charge(g, g.turn, at)
+  if (!scored(g.mode)) g.result = { winners: [], reason: 'Draw by agreement.' }
+  else if (isCheckers(g)) g.result = { winners: colorsOf(g).filter(c => g.active[c]), reason: 'Ended by agreement: the players still in share the win.' }
+  else finishByScore(g, 'Ended by agreement.')
 }
 
 /** Free-for-all with two players left: the one leading by 20+ points may end the game. */

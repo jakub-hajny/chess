@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { type Color, MODES } from './board.ts'
 import { type GameState, affordable, applyMove, newGame, resign, spawnPiece, spawnSquares } from './game.ts'
+import { parseSquare } from './geometry.ts'
 import { legalMoves } from './moves.ts'
 import { replay, statesOf } from './replay.ts'
 
@@ -55,6 +56,29 @@ describe('statesOf', () => {
       if (mode === 'ffa') expect(spawned).toBe(true)
     })
   }
+
+  it('has those who left between two moves leave in the same order', () => {
+    // Green has Blue checkmated, which only counts once it's Blue's turn. Red, on turn, leaves before moving, and so does Green.
+    let mated = newGame('ffa')
+    for (const m of 'd2-d3 b5-c5 d13-d12 m6-l6 e2-e3 c5-d5 d12-d11 n7-k4 f2-f3 b6-c6 d11-d10 k4-d4'.split(' ')) {
+      const [from, to] = m.split('-').map(name => parseSquare(name))
+      mated = applyMove(mated, mated.turn, { from, to })
+    }
+    // Red first: then Blue is out before Green goes, and Green gets the points.
+    const first = resign(resign(mated, 0), 3)
+    expect(first.scores).toEqual([0, 0, 0, 20])
+    expect(first.result?.reason).toBe('Green resigned. Highest score wins.')
+    // Green first: with Green's pieces out of the game, Blue isn't in check any more.
+    const second = resign(resign(mated, 3), 0)
+    expect(second.scores).toEqual([0, 0, 0, 0])
+    expect(second.turn).toBe(1)
+    const on = applyMove(second, 1, legalMoves(second, 1)[0])
+    const last = statesOf(on).at(-1)!
+    expect(last.board).toEqual(on.board)
+    expect(last.active).toEqual([false, true, true, false])
+    expect(last.scores).toEqual([0, 0, 0, 0])
+    expect(last.turn).toBe(2)
+  })
 
   it('leaves out a resignation that ended the game, so the last position stays open', () => {
     let g = newGame('duel')

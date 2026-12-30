@@ -119,6 +119,9 @@ const seatsIn = (mode: Mode) => Math.max(4, colorsOf(mode).length)
 const isSeat = (mode: Mode, v: unknown): v is Color => Number.isInteger(v) && (v as number) >= 0 && (v as number) < colorsOf(mode).length
 const isSquareIndex = (mode: Mode, v: unknown): v is number => Number.isInteger(v) && !!geometry(mode).isCell[v as number]
 
+/** A guest's name as they typed it, no longer than it may be, nor with half an emoji at its end. */
+const nameIn = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, NAME_MAX).replace(/[\uD800-\uDBFF]$/, '') : '')
+
 /** What a page says it has shown, to be kept with its connection, which has little room. */
 const seenIn = (news: unknown) => (typeof news === 'string' ? { seen: news.slice(0, 200) } : {})
 
@@ -205,6 +208,7 @@ export class GameRoom extends DurableObject<Env> {
     } catch {
       return
     }
+    if (typeof msg !== 'object' || msg === null) return
     // A clock that ran out while no one was looking counts before anything else.
     if (this.flagIfDue()) await this.changed()
     try {
@@ -852,7 +856,7 @@ export class GameRoom extends DurableObject<Env> {
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         if (!isSeat(r.mode, msg.seat)) return
         // A signed-in player sits under their account name; a guest under the name they typed.
-        const name = user?.name ?? String(msg.name ?? '').trim().slice(0, NAME_MAX)
+        const name = user?.name ?? nameIn(msg.name)
         if (!name) throw new Refused('Enter your name first.')
         if (r.rated && !user) throw new Refused('This game is rated: sign in to play.')
         // One seat an account: sitting elsewhere, from any device, moves them.
@@ -873,9 +877,11 @@ export class GameRoom extends DurableObject<Env> {
           name, token, awaySince: null, ...(user ? { user: user.id } : {}), ...(rated ? { rating: rated.rating, games: rated.games } : {}),
           ...(old?.push ? { push: old.push } : {}), ...(user?.reachable ? { reachable: true } : {}),
         }
+        // Every page that was at a seat they had goes with them. One may be signed out, and there by the seat's token alone.
         for (const other of this.ctx.getWebSockets()) {
           const t = this.tag(other)
-          if (other === ws || (user && t.user?.id === user.id) || (mine !== null && t.seat === mine)) this.place(other, msg.seat, token)
+          const theirs = t.seat !== null && (t.seat === mine || t.seat === own)
+          if (other === ws || (user && t.user?.id === user.id) || theirs) this.place(other, msg.seat, token)
         }
         break
       }
