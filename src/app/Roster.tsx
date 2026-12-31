@@ -48,8 +48,10 @@ export function Roster({ mode, me, lines, spot = null, onSpot }: {
       <>
         <span className="line-mark">{l.mark ?? <i className={l.name === null ? 'dot' : 'dot on'} />}</span>
         <span className="line-color">{colorName(mode, c)}</span>
-        <span className="line-name" title={name ?? undefined}>{name ?? 'Free'}{c === me && <span className="muted"> · you</span>}</span>
-        {l.status && <span className="line-status">{l.status}</span>}
+        <span className="line-who">
+          <span className="line-name" title={name ?? undefined}>{name ?? 'Free'}{c === me && <span className="muted"> · you</span>}</span>
+          {l.status && <span className="line-status">{l.status}</span>}
+        </span>
         {l.clock}
         {l.score !== undefined && <b className={`line-score${best > 0 && l.score === best ? ' best' : ''}`} title="Points">{l.score}</b>}
         {l.action}

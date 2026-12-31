@@ -1,5 +1,5 @@
-import { type Page, expect, test } from '@playwright/test'
-import { type Color, geometry, legalMoves, sideScore } from '../src/engine/index.ts'
+import { type Locator, type Page, expect, test } from '@playwright/test'
+import { type Color, geometry, legalMoves, parseSquare, sideScore } from '../src/engine/index.ts'
 import { caller, newRoom, play, resign } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
@@ -8,6 +8,20 @@ const G = geometry('ten')
 /** A square where one of this player's pieces stands at the start. */
 const armyOf = (c: Color) => G.cells.find(s => G.setup[s]?.c === c)!
 const press = (page: Page, s: number) => page.locator(`svg.board polygon[data-s="${s}"]`).click({ force: true })
+const square = (page: Page, name: string) => page.locator(`svg.board polygon[data-s="${parseSquare(name, 'ten')}"]`)
+/** The pieces that aren't picked out, while someone's are. */
+const faded = (page: Page) => page.locator('svg.board g[opacity="0.22"]')
+/** Two presses in one place, as in a double click. */
+async function twice(page: Page, what: Locator) {
+  // Longer than a new button waits before it can be pressed.
+  await page.waitForTimeout(600)
+  await what.scrollIntoViewIfNeeded()
+  const r = (await what.boundingBox())!
+  for (let i = 0; i < 2; i++) {
+    await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2)
+    await page.waitForTimeout(150)
+  }
+}
 /** A player's line in the list beside the board. */
 const line = (page: Page, color: string) => page.locator('.line', { hasText: new RegExp(`^${color}`) })
 /** Quicker than expect.poll, for the hundreds of moves of a whole game. */
@@ -243,4 +257,142 @@ test('on a phone the long board stands up, and a button shows it closer', async 
   await page.setViewportSize({ width: 664, height: 390 })
   await expect(board).toHaveAttribute('viewBox', '0 0 34 23')
   await context.close()
+})
+
+test('ten seats: a double click or a drag takes no other seat, and looking at a player’s pieces undoes nothing', async ({ page }) => {
+  const code = await newRoom('ten')
+  const ben = await caller(code)
+  ben.send({ t: 'sit', seat: 1, name: 'Ben' })
+  await page.goto(`/g/${code}`)
+  await page.getByPlaceholder('e.g. Jakub').fill('Ana')
+
+  // Pressed in the middle of the hall, and let go on Green's army.
+  const green = (await square(page, 'c26').boundingBox())!
+  await page.mouse.move(green.x - 150, green.y - 150)
+  await page.mouse.down()
+  await page.mouse.move(green.x + 5, green.y + 5, { steps: 5 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  expect(ben.room().seats[9]).toBeNull()
+
+  // The board turns to whoever sits down: by the second click, another army is there.
+  await twice(page, square(page, 'u17'))
+  await expect(page.getByText('You’re Red.')).toBeVisible()
+  // Where a bot had "Remove", there's "Sit here" next.
+  await page.getByRole('radio', { name: 'Easy' }).click()
+  await page.getByRole('button', { name: 'Fill the 8 free seats' }).click()
+  await twice(page, line(page, 'Black').getByRole('button', { name: 'Remove' }))
+  await expect(line(page, 'Black')).toContainText('Free')
+  await expect(page.getByText('You’re Red.')).toBeVisible()
+  await line(page, 'White').getByRole('button', { name: 'Sit here' }).click()
+  await expect(page.getByText('You’re White.')).toBeVisible()
+  await page.getByRole('button', { name: /^Fill the/ }).click()
+  // Where "Start game" was, there's a line of the list next.
+  await twice(page, page.getByRole('button', { name: 'Start game' }))
+  await expect(page.getByText('Round 1 · Your move')).toBeVisible()
+  await expect(faded(page)).toHaveCount(0)
+
+  // Ana lines up her next move while Ben thinks, and has a look at Teal's pieces.
+  await play(page, 'c17', 'e17', 'ten')
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  await play(page, 'c16', 'd16', 'ten')
+  const premove = page.locator('svg.board .premove')
+  await expect(premove).toHaveCount(2)
+  await press(page, armyOf(4))
+  await expect(line(page, 'Teal')).toHaveAttribute('aria-pressed', 'true')
+  await expect(premove).toHaveCount(2)
+  const { from, to } = legalMoves(ben.room().game!, 1)[0]
+  ben.send({ t: 'move', from, to })
+  await expect.poll(() => ben.room().game!.history.filter(m => m.color === 0).length, { timeout: 25_000 }).toBe(2)
+
+  // Back in the lobby, everyone's pieces are there again.
+  await expect(faded(page)).not.toHaveCount(0)
+  await resign(page)
+  ben.send({ t: 'resign' })
+  await expect(page.getByText('Only bots were left in. Highest score wins.')).toBeVisible()
+  ben.send({ t: 'rematch' })
+  await expect(page.getByRole('button', { name: 'Start game' })).toBeVisible()
+  await expect(faded(page)).toHaveCount(0)
+  ben.close()
+})
+
+test('the board seen closer shows the player’s own army, and a piece let go out of sight goes back', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 })
+  await page.goto(`/g/${await newRoom('ten')}`)
+  await page.getByPlaceholder('e.g. Jakub').fill('Ana')
+  await page.getByRole('button', { name: 'Show the board closer' }).click()
+  const kingOf = (c: Color) => page.locator(`svg.board polygon[data-s="${G.cells.find(s => G.setup[s]?.c === c && G.setup[s].t === 'K')}"]`)
+  await line(page, 'Yellow').getByRole('button', { name: 'Sit here' }).click()
+  await expect(page.getByText('You’re Yellow.')).toBeVisible()
+  await expect(kingOf(6)).toBeInViewport()
+  await page.waitForTimeout(600)
+  await line(page, 'White').getByRole('button', { name: 'Sit here' }).click()
+  await expect(page.getByText('You’re White.')).toBeVisible()
+  await expect(kingOf(0)).toBeInViewport()
+
+  // Wherever they looked in the lobby, a game begins at their own army.
+  await page.getByRole('button', { name: 'Fill the 9 free seats' }).click()
+  const box = page.locator('.long-board')
+  await box.evaluate(el => el.scrollTo(el.scrollWidth, 0))
+  await expect(kingOf(0)).not.toBeInViewport()
+  await page.getByRole('button', { name: 'Start game' }).click()
+  await expect(page.getByText('Round 1 · Your move')).toBeVisible()
+  await expect(kingOf(0)).toBeInViewport()
+
+  // A knight's move to the right, with the edge of the box between its two squares.
+  const middle = async (name: string) => {
+    const r = (await square(page, name).boundingBox())!
+    return [r.x + r.width / 2, r.y + r.height / 2] as const
+  }
+  const drag = async () => {
+    const [from, to] = [await middle('b20'), await middle('d21')]
+    await page.mouse.move(...from)
+    await page.mouse.down()
+    await page.mouse.move(...to, { steps: 5 })
+    await page.mouse.up()
+  }
+  const edge = ((await middle('b20'))[0] + (await middle('d21'))[0]) / 2
+  await box.evaluate((el, x) => { el.scrollLeft += x - el.getBoundingClientRect().right }, edge)
+  await drag()
+  await page.waitForTimeout(300)
+  await expect(page.locator('.mv')).toHaveCount(0)
+  await box.evaluate(el => { el.scrollLeft += 200 })
+  await drag()
+  await expect(page.locator('.mv').first()).toHaveText('d21')
+})
+
+test('long names keep to their bays and lines, and the button for a closer look to the edge of the board', async ({ page }) => {
+  const code = await newRoom('ten')
+  const names = ['W'.repeat(20), '😀'.repeat(10), 'MMMM MMMM', '王小明的象棋俱樂部冠軍', 'Benedikt Dlouhý']
+  const people = await Promise.all(names.map(() => caller(code)))
+  people.forEach((p, c) => p.send({ t: 'sit', seat: c as Color, name: names[c] }))
+  await expect.poll(() => people[4].room().seats.filter(Boolean).length).toBe(5)
+  people[4].send({ t: 'bots', level: 'easy' })
+  people[4].send({ t: 'start' })
+  people[4].send({ t: 'agree', on: true })
+  await page.goto(`/g/${code}`)
+  await expect(line(page, 'Teal')).toContainText('Offers to end')
+  for (const [width, height] of [[320, 568], [375, 553], [390, 740], [667, 375], [900, 700], [1280, 720]]) {
+    await page.setViewportSize({ width, height })
+    await expect(async () => {
+      const seen = await page.evaluate(() => {
+        const box = (s: string) => Array.from(document.querySelectorAll(s), e => e.getBoundingClientRect())
+        const [button] = box('button.zoom')
+        const squares = box('svg.board polygon[data-s]')
+        const shared = (from: number, to: number, a: number, b: number) => Math.max(0, Math.min(to, b) - Math.max(from, a))
+        return {
+          sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          /** The longest name on the board, in squares: some are written upright. */
+          longest: Math.max(...box('svg.board .tag text').map(r => Math.max(r.width, r.height))) / squares[0].width,
+          /** How much of a square the button covers, at the most. */
+          covered: Math.max(...squares.map(r => (shared(r.left, r.right, button.left, button.right) * shared(r.top, r.bottom, button.top, button.bottom)) / (r.width * r.height))),
+        }
+      })
+      expect(seen.sideways).toBe(0)
+      expect(seen.longest).toBeLessThan(4.2)
+      expect(seen.covered).toBeLessThan(0.05)
+      expect((await line(page, 'Teal').locator('.line-name').boundingBox())!.width).toBeGreaterThan(80)
+    }, `${width} × ${height}`).toPass({ timeout: 5000 })
+  }
+  people.forEach(p => p.close())
 })

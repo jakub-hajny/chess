@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, forTen, geometry, kingSquare, twoPlayer } from '../engine/index.ts'
 import { useTall } from './boardView.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
@@ -40,6 +40,8 @@ interface Props {
   trail?: { from: number; to: number; color: Color }[]
   /** Fade everyone's pieces but this player's, and leave out the others' lines. */
   spot?: Color | null
+  /** Ten players: which game in a row this is. The closer view starts each one at the player's own army. */
+  game?: number
 }
 
 /** The board as one player sees it: every square's outline and middle, turned so their side is at the bottom. */
@@ -132,28 +134,52 @@ const Pieces = memo(({ mode, v, board, lifted, upsideDown, checkers, spot }: {
   return spot !== null && p.c !== spot ? <g key={s} opacity="0.22">{glyph}</g> : glyph
 }))
 
+/** The size of a name on the board, in squares, at its biggest and its smallest. */
+const TAG = { max: 0.66, min: 0.47 }
+let ruler: CanvasRenderingContext2D | null = null
+/** How wide a name is written, for a letter size of 1. */
+function widthOf(text: string): number {
+  ruler ??= document.createElement('canvas').getContext('2d')!
+  // As in the styles, for .tag, and about as small as it's drawn: Apple's emoji take more room in small text than in large.
+  ruler.font = '600 16px Inter, system-ui, sans-serif'
+  return ruler.measureText(text).width / 16
+}
+/** Draws again once the page's own font has come: names are measured in another one until then. */
+function useFonts() {
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  useLayoutEffect(() => {
+    document.fonts.addEventListener('loadingdone', again)
+    return () => document.fonts.removeEventListener('loadingdone', again)
+  }, [])
+}
+
 /** Ten players: each one's name beside their king, where there's room for it. The name of whoever is on the move is marked. */
-const Tags = memo(({ mode, v, board, names, turn }: { mode: Mode; v: View; board: BoardT; names: string[]; turn: Color | null }) => v.tags.map(({ cells, turn: angle }, i) => {
-  const c = i as Color
-  const room = names[c] ? tagRoom(cells.map(s => !board[s])) : null
-  if (!room) return null
-  const { at, wide } = room
-  const [from, to] = [v.center[cells[at]], v.center[cells[at + wide - 1]]]
-  const text = shorten(names[c], Math.floor((wide - 0.3) / 0.26))
-  const on = turn === c
-  return (
-    <g key={c} className="tag" transform={`translate(${(from[0] + to[0]) / 2} ${(from[1] + to[1]) / 2}) rotate(${angle})`} pointerEvents="none">
-      {on && <rect x={0.04 - wide / 2} y="-0.44" width={wide - 0.08} height="0.88" rx="0.2" fill={fillOf(mode, c)} stroke={lineOf(mode, c) ?? 'var(--outline)'} strokeWidth="0.06" />}
-      <text textAnchor="middle" dominantBaseline="central" fontSize={Math.min(0.66, (wide - 0.3) / (0.56 * text.length))}
-        fill={on && lineOf(mode, c) ? 'var(--ink)' : 'var(--outline)'}>{text}</text>
-    </g>
-  )
-}))
+const Tags = memo(({ mode, v, board, names, turn }: { mode: Mode; v: View; board: BoardT; names: string[]; turn: Color | null }) => {
+  useFonts()
+  return v.tags.map(({ cells, turn: angle }, i) => {
+    const c = i as Color
+    const room = names[c] ? tagRoom(cells.map(s => !board[s])) : null
+    if (!room) return null
+    const { at, wide } = room
+    const [from, to] = [v.center[cells[at]], v.center[cells[at + wide - 1]]]
+    const text = shorten(names[c], t => widthOf(t) * TAG.min <= wide - 0.3)
+    const on = turn === c
+    return (
+      <g key={c} className="tag" transform={`translate(${(from[0] + to[0]) / 2} ${(from[1] + to[1]) / 2}) rotate(${angle})`} pointerEvents="none">
+        {on && <rect x={0.04 - wide / 2} y="-0.44" width={wide - 0.08} height="0.88" rx="0.2" fill={fillOf(mode, c)} stroke={lineOf(mode, c) ?? 'var(--outline)'} strokeWidth="0.06" />}
+        <text textAnchor="middle" dominantBaseline="central" fontSize={Math.min(TAG.max, (wide - 0.3) / widthOf(text))}
+          fill={on && lineOf(mode, c) ? 'var(--ink)' : 'var(--outline)'}>{text}</text>
+      </g>
+    )
+  })
+})
 
 /** Phones and tablets: a fingertip covers more than a small square. */
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 /** How far from a square's middle a touch still counts for it, in squares, when it lands just outside. */
 const REACH = 0.7
+/** How far a press may slip and still be one, in pixels, if it ends on another square than it began. */
+const SLIP = 16
 
 /** True if (x, y) lies inside a convex outline. */
 function inside(p: Pt[], x: number, y: number): boolean {
@@ -174,8 +200,8 @@ export function Board({
   onCancel, label, arrows = [], upsideDown = null, checkers = false, names, turn = null, trail = [], spot = null,
 }: Props) {
   const svg = useRef<SVGSVGElement>(null)
-  const press = useRef<{ s: number; x: number; y: number; dragging: boolean; touch: boolean } | null>(null)
-  const [drag, setDrag] = useState<{ s: number; x: number; y: number; touch: boolean } | null>(null)
+  const press = useRef<{ s: number; x: number; y: number; at: Pt; dragging: boolean; touch: boolean } | null>(null)
+  const [drag, setDrag] = useState<{ s: number; x: number; y: number; touch: boolean; off: boolean } | null>(null)
   const v = viewOf(mode, viewer, useTall())
   const { G } = v
 
@@ -184,6 +210,11 @@ export function Board({
     return [((clientX - r.left) / r.width) * v.width, ((clientY - r.top) / r.height) * v.height]
   }
   const pointAt = (e: React.PointerEvent) => toBoard(e.clientX, e.clientY)
+  /** Seen closer, the long board goes on outside its box, where no one sees what's there. */
+  const inView = (e: React.PointerEvent) => {
+    const r = svg.current!.closest('.long-board.near')?.getBoundingClientRect()
+    return !r || (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)
+  }
   const squareAt = (x: number, y: number) => G.cells.find(s => inside(v.poly[s], x, y)) ?? -1
   const targetSet = new Map(targets.map(m => [m.to, m]))
   const piece = (s: number) => v.size[s]
@@ -235,7 +266,7 @@ export function Board({
     const [x, y] = pointAt(e)
     const s = squareAt(x, y)
     if (s < 0) return
-    press.current = { s, x, y, dragging: false, touch: e.pointerType !== 'mouse' }
+    press.current = { s, x, y, at: [e.clientX, e.clientY], dragging: false, touch: e.pointerType !== 'mouse' }
     svg.current!.setPointerCapture(e.pointerId)
   }
 
@@ -248,18 +279,23 @@ export function Board({
       p.dragging = true
       onDragStart?.(p.s)
     }
-    setDrag({ s: p.s, x, y, touch: p.touch })
+    setDrag({ s: p.s, x, y, touch: p.touch, off: !inView(e) })
   }
 
   const up = (e: React.PointerEvent) => {
     const p = press.current
     press.current = null
     setDrag(null)
-    if (!p) return
-    const s = meant(...pointAt(e), p.touch)
+    if (!p || !inView(e)) return
+    const [x, y] = pointAt(e)
+    const s = meant(x, y, p.touch)
     if (p.dragging) {
       if (s >= 0 && s !== p.s) onDrop?.(p.s, s)
-    } else if (s >= 0) onSquare?.(s)
+      return
+    }
+    // A swipe across the board isn't a press on the square where it ends.
+    const slipped = squareAt(x, y) !== p.s && Math.hypot(e.clientX - p.at[0], e.clientY - p.at[1]) > SLIP
+    if (s >= 0 && !slipped) onSquare?.(s)
   }
 
   const cancel = () => {
@@ -270,7 +306,7 @@ export function Board({
   const zone = promoFor === null ? [] : G.cells.filter(s => G.pawn[promoFor]?.promotes[s])
   const inZone = new Set(zone)
   // Where a dragged piece would land: marked, as a finger hides it.
-  const landing = drag?.touch ? meant(drag.x, drag.y, true) : -1
+  const landing = drag?.touch && !drag.off ? meant(drag.x, drag.y, true) : -1
   // White against black, or ten colors, some too close to the board's: the last move is marked in gold. With three or four, in the player's own color.
   const gold = twoPlayer(mode) || forTen(mode)
 
@@ -375,32 +411,33 @@ export function Board({
 /**
  * The long board for ten, whose squares are small on a phone or a laptop: a
  * button shows it closer, starting from the picked piece or the player's own
- * king, to scroll around in.
+ * king, to scroll around in. It goes back there when the board is turned, and
+ * in a new game.
  */
 export function LongBoard(props: Props) {
-  const { mode, viewer, board, selected } = props
+  const { mode, viewer, board, selected, game } = props
   const tall = useTall()
   const [near, setNear] = useState(false)
   const box = useRef<HTMLDivElement>(null)
-  const start = useRef<Pt>([0.5, 0.5])
+  const goHome = useRef(() => {})
   useLayoutEffect(() => {
-    const el = box.current
-    if (!near || !el) return
-    el.scrollTo(start.current[0] * el.scrollWidth - el.clientWidth / 2, start.current[1] * el.scrollHeight - el.clientHeight / 2)
-  }, [near])
+    goHome.current = () => {
+      const el = box.current!
+      const v = viewOf(mode, viewer, tall)
+      const s = selected ?? kingSquare(board, viewer)
+      const [x, y] = s < 0 ? [v.width / 2, v.height / 2] : v.center[s]
+      el.scrollTo((x / v.width) * el.scrollWidth - el.clientWidth / 2, (y / v.height) * el.scrollHeight - el.clientHeight / 2)
+    }
+  })
+  useLayoutEffect(() => {
+    if (near) goHome.current()
+  }, [near, viewer, tall, game])
 
-  const toggle = () => {
-    const v = viewOf(mode, viewer, tall)
-    const king = kingSquare(board, viewer)
-    const s = selected ?? (king >= 0 ? king : null)
-    start.current = s === null ? [0.5, 0.5] : [v.center[s][0] / v.width, v.center[s][1] / v.height]
-    setNear(!near)
-  }
   return (
     <>
       <div className={`long-board${near ? ' near' : ''}`} ref={box}><div><Board {...props} /></div></div>
       <button type="button" className="zoom" aria-pressed={near} title={near ? 'Show the whole board' : 'Show the board closer'}
-        aria-label={near ? 'Show the whole board' : 'Show the board closer'} onClick={toggle}>
+        aria-label={near ? 'Show the whole board' : 'Show the board closer'} onClick={() => setNear(!near)}>
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
           <circle cx="10.5" cy="10.5" r="6.5" />
           <path d={`M15.5 15.5 21 21M7.5 10.5h6${near ? '' : 'M10.5 7.5v6'}`} />

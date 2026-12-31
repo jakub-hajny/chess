@@ -136,10 +136,26 @@ export interface Graph {
 }
 
 /** Each player's points scored plus material still on the board, in pawns. */
-function standing(snap: Snapshot, mode: Mode): number[] {
+function standing(snap: Pick<Snapshot, 'board' | 'active' | 'scores'>, mode: Mode): number[] {
   const v = colorsOf(mode).map(c => (scored(mode) ? snap.scores[c] : 0))
   for (const p of snap.board) if (p && !p.d && snap.active[p.c]) v[p.c] += VALUES[p.t]
   return v
+}
+
+/** Five against five: light's lead over dark in points and material, in pawns. */
+const lightAhead = (snap: Pick<Snapshot, 'board' | 'active' | 'scores'>): number =>
+  standing(snap, 'fives').reduce((sum, v, c) => (c % 2 ? sum - v : sum + v), 0)
+
+/**
+ * Five against five: light's lead in hundredths of a pawn, for the verdict in
+ * words. It's the graph's, unless the engine sees more than two pawns change
+ * hands. It looks ahead for whoever is on turn, which makes their side look a
+ * little better each time.
+ */
+export function lightLead(g: GameState, cp: number): number {
+  const now = 100 * lightAhead(g)
+  const seen = g.turn % 2 ? -cp : cp
+  return Math.abs(seen - now) > 200 ? seen : now
 }
 
 /**
@@ -171,7 +187,7 @@ export function graph(mode: Mode, states: GameState[], snaps: Snapshot[], looks:
   /** The top of the scale: the next ten up. */
   const above = (values: number[]) => Math.ceil(Math.max(10, ...values) / 10) * 10
   if (sided(mode)) {
-    const values = all.map(vs => vs.reduce((sum, v, c) => (c % 2 ? sum - v : sum + v), 0))
+    const values = snaps.map(lightAhead)
     const max = above(values.map(Math.abs))
     return { curves: [{ color: 0, values }], min: -max, max, mid: 0, unit: 'pawns' }
   }

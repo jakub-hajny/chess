@@ -18,7 +18,7 @@
 import {
   type Board, type Color, type EnPassant, type GameState, type Geometry, type Mode, type Move, type Piece, type PieceType, type Promo,
   MATE_POINTS, VALUES, affordable, allied, applyMove, forTen, geometry, hasLegalMove, inCheck, legalMoves, pseudoMoves, roundLimit, scored, sideScore,
-  sided, spawnPiece, spawnSquares, turnsOf, twoPlayer,
+  sided, spawnPiece, spawnSquares, turnsOf, twoPlayer, withMatesSettled,
 } from '../engine/index.ts'
 
 export type Level = 'easy' | 'medium' | 'hard'
@@ -72,8 +72,8 @@ function decided(win: boolean | null, ply: number, lead = 0): number {
   return win ? v + 10 * Math.max(0, Math.min(40, lead)) : -v
 }
 const QUIET_MAX = 6
-/** A spawned piece is counted at twice its value: it costs more points than it's worth on the board, but keeps earning. */
-const SPAWN_BONUS = 1
+/** A spawned piece is counted at up to twice its value: it costs more points than it's worth on the board, but keeps earning. This is how many turns it takes to earn that much. */
+const SPAWN_TURNS = 10
 
 /** How long a bot may think for its move: its level's time, but never more than its clock can spare. */
 export function budget(level: Level, g: GameState, now: number): number {
@@ -148,7 +148,7 @@ interface Count {
   who: Color
   /** Where their pieces stand. */
   mine: number[]
-  /** Everyone's points and pieces, in hundredths of a pawn, leaving out how freely the pieces can move. */
+  /** Everyone's points and pieces, in hundredths of a pawn, leaving out how freely the pieces stand. */
   worth: number[]
 }
 
@@ -303,6 +303,9 @@ function easeOf(s: State, T: Tables, p: Piece, sq: number): number {
   }
 }
 
+/** The same for all the pieces on these squares. */
+const easeAt = (s: State, T: Tables, squares: number[]): number => squares.reduce((sum, sq) => sum + easeOf(s, T, s.board[sq]!, sq), 0)
+
 /** The count `make` keeps up from then on. */
 export function countOf(s: State, T: Tables, who: Color): Count {
   const worth = T.G.colors.map(c => 100 * s.scores[c])
@@ -318,12 +321,10 @@ export function countOf(s: State, T: Tables, who: Color): Count {
 
 /** Each player's standing, in hundredths of a pawn: points scored, material, and how well placed it is. */
 function standings(s: State, T: Tables): number[] {
-  // Pieces are worth nothing once the points are counted.
-  if (s.toCome) return s.scores.map(v => 100 * v)
   if (s.count) {
     const { who, mine, worth } = s.count
     const u = worth.slice()
-    for (const sq of mine) u[who] += easeOf(s, T, s.board[sq]!, sq)
+    if (s.active[who]) u[who] += easeAt(s, T, mine)
     return u
   }
   const u = T.G.colors.map(c => (scored(s.mode) ? 100 * s.scores[c] : 0))
@@ -334,12 +335,14 @@ function standings(s: State, T: Tables): number[] {
   return u
 }
 
-/** How good the position is for `me` (and their side, where there are two), measured against the other side or the rival players. */
-function value(s: State, T: Tables, me: Color): number {
-  const u = standings(s, T)
-  if (twoPlayer(s.mode) || sided(s.mode)) return u.reduce((sum, v, c) => (allied(s.mode, me, c as Color) ? sum + v : sum - v), 0)
+/** How good the position is for `me` (and their side, where there are two). */
+const value = (s: State, T: Tables, me: Color): number => weigh(s.mode, standings(s, T), me)
+
+/** One player's standing (and their side's) measured against the other side or the rival players. */
+function weigh(mode: Mode, u: number[], me: Color): number {
+  if (twoPlayer(mode) || sided(mode)) return u.reduce((sum, v, c) => (allied(mode, me, c as Color) ? sum + v : sum - v), 0)
   // Points decide the winner: weigh the strongest rival and the field.
-  const rivals = T.G.colors.filter(c => c !== me).map(c => u[c])
+  const rivals = u.filter((_, c) => c !== me)
   const top = Math.max(...rivals)
   const mean = rivals.reduce((a, x) => a + x, 0) / rivals.length
   return u[me] - 0.5 * top - 0.5 * mean
@@ -359,9 +362,12 @@ class OutOfTime extends Error {}
 interface Shared {
   nodes: number
   deadline: number
+  /** Ten players: how freely the root player's pieces stood before their move. */
+  ease?: number
 }
 
 export class Search {
+  g: GameState
   s: State
   T: Tables
   root: Color
@@ -378,6 +384,7 @@ export class Search {
   constructor(g: GameState, shared: Shared, root: Color = g.turn) {
     const rounds = roundLimit(g.mode)
     const over = (c: Color) => rounds !== null && turnsOf(g, c) >= rounds
+    this.g = g
     this.s = {
       mode: g.mode,
       board: g.board.slice(),
@@ -392,7 +399,11 @@ export class Search {
     this.root = root
     this.alternating = twoPlayer(g.mode) || g.mode === 'teams'
     this.crowded = forTen(g.mode)
-    if (this.crowded) this.s.count = countOf(this.s, this.T, root)
+    if (this.crowded) {
+      this.s.count = countOf(this.s, this.T, root)
+      // How freely pieces stand is only weighed for the root player. So only what changes about it counts, or it would look like a lead.
+      this.s.count.worth[root] -= shared.ease ?? 0
+    }
     this.shared = shared
   }
 
@@ -429,7 +440,11 @@ export class Search {
   /** The game's result if it's over at this node, from the root's side; else null. */
   terminal(ply: number): number | null {
     const { s, root } = this
-    if (!s.active[root]) return decided(false, ply)
+    if (!s.active[root]) {
+      // Five against five goes on without them, while their side has anyone left.
+      const on = s.mode === 'fives' && s.active.some((a, c) => a && allied(s.mode, c as Color, root))
+      return on ? value(s, this.T, root) : decided(false, ply)
+    }
     if (twoPlayer(s.mode)) return s.active[1 - root] ? null : decided(true, ply)
     // In 2v2 the first one out decides it.
     if (s.mode === 'teams') return s.active.every(Boolean) ? null : decided(s.active[(root + 2) % 4], ply)
@@ -587,10 +602,11 @@ export class Search {
     this.choice[ply] = null
     const t = this.terminal(ply)
     if (t !== null) return t
+    if (this.s.toCome) return this.last(alpha)
     const crowd = this.crowded && who < 0
     const max = this.mine(who)
-    // As deep as it goes. In a crowd's last replies, all that matters is whether they take something; in the last round the root player has no more turns.
-    if (depth <= 0 || (crowd && depth === 1) || (max && this.s.toCome)) return this.quiet(alpha, beta, ply, who, 0)
+    // As deep as it goes. In a crowd's last replies, all that matters is whether they take something.
+    if (depth <= 0 || (crowd && depth === 1)) return this.quiet(alpha, beta, ply, who, 0)
     this.tick()
     const moves = crowd ? this.threats(this.movers(who)) : this.gen(this.movers(who), false)
     if (!moves.length && !crowd) return this.stuck(who, ply)
@@ -626,6 +642,38 @@ export class Search {
     return best
   }
 
+  /**
+   * Once the root player has had their last turn, only points count: as they
+   * stand, or after the one move by someone still to come that's worst for them.
+   */
+  last(alpha: number): number {
+    const { s, T, root } = this
+    this.shared.nodes++
+    if (performance.now() > this.shared.deadline) throw new OutOfTime()
+    let worst = this.points(root)
+    for (const m of this.threats(this.movers(-1))) {
+      if (worst <= alpha) break
+      const u = make(s, T, m)
+      // Elsewhere, a move that leaves the mover's king to be taken is answered by taking it. Here it has to be left out.
+      if (!inCheck(s, u.piece.c)) worst = Math.min(worst, this.points(u.piece.c))
+      unmake(s, u)
+    }
+    return worst
+  }
+
+  /** The score by points alone. A checkmate on the board is worth its points by then, to `by` if they had a part in it: they moved last. */
+  points(by: Color): number {
+    const { g, s, root } = this
+    let { scores } = s
+    if (this.T.G.colors.some(c => s.active[c] && inCheck(s, c))) {
+      const { board, active, castling } = s
+      const h = withMatesSettled({ ...g, board, active, castling, scores, lastMoved: g.lastMoved.with(by, Infinity) })
+      if (h.result) return resultScore(h, root)
+      scores = h.scores
+    }
+    return weigh(s.mode, scores.map(v => 100 * v), root)
+  }
+
   /** No moves at all for whoever is on move. */
   stuck(who: number, ply: number): number {
     if (who < 0) return value(this.s, this.T, this.root)
@@ -640,7 +688,6 @@ export class Search {
     this.tick()
     const max = this.mine(who)
     const stand = value(this.s, this.T, this.root)
-    if (max && this.s.toCome) return stand
     if (max) {
       if (stand >= beta) return stand
       alpha = Math.max(alpha, stand)
@@ -696,8 +743,15 @@ function candidate(g: GameState, action: Action, shared: Shared): Candidate {
   const after = action.kind === 'move' ? applyMove(g, me, action) : spawnPiece(g, me, action)
   if (after.result) return { action, score: 0, search: null, who: 0, fixed: resultScore(after, me) }
   const search = new Search(after, shared, me)
-  const bonus = action.kind === 'spawn' ? SPAWN_BONUS * 100 * VALUES[action.piece] : 0
+  const bonus = action.kind === 'spawn' ? spawnBonus(g, action.piece) : 0
   return { action, score: 0, search, who: search.first(after.turn), fixed: bonus }
+}
+
+/** What a spawned piece is counted for, besides its worth on the board. Close to the last round, it can't earn even that back. */
+function spawnBonus(g: GameState, piece: Promo): number {
+  const turns = roundsLeft(g) - 1
+  // In the last round, its worth on the board isn't counted to begin with.
+  return turns ? 100 * VALUES[piece] * (2 * Math.min(1, turns / SPAWN_TURNS) - 1) : 0
 }
 
 /**
@@ -710,6 +764,10 @@ function candidates(g: GameState, shared: Shared, spawns = true): Candidate[] {
   const me = g.turn
   const T = tables(g.mode)
   const out: Candidate[] = []
+  if (forTen(g.mode)) {
+    const { s } = new Search(g, shared)
+    shared.ease = easeAt(s, T, s.count!.mine)
+  }
   for (const m of legalMoves(g, me)) {
     // Rook and bishop promotions are never better than a queen.
     if (m.promo === 'R' || m.promo === 'B') continue
@@ -736,6 +794,22 @@ export const sameAction = (a: Action, b: Action): boolean =>
 
 /** Rounds left to play, counting this one, in a game with a set number of them. */
 const roundsLeft = (g: GameState): number => (roundLimit(g.mode) ?? Infinity) - turnsOf(g, g.turn)
+/** How deep a search may go. In the last round there's nothing further to see than who can still take what. */
+const deepest = (g: GameState, depth = 40): number => (roundsLeft(g) <= 1 ? 1 : depth)
+
+/**
+ * The choices, the best first, when time ran out part way through a deeper
+ * look. `round` has those it got to, from the best before on, so the best of
+ * them now is the one to play. If any move within `margin` of the best will
+ * do, those it found wanting are left out.
+ */
+export function cutShort<C extends { action: Action; score: number }>(done: C[], round: C[], margin: number): C[] {
+  if (!round.length) return done
+  const best = round.reduce((a, b) => (b.score > a.score ? b : a))
+  if (!margin) return [best, ...done.filter(c => c.action !== best.action)]
+  const poor = new Set(round.filter(c => c.score < best.score - margin).map(c => c.action))
+  return done.filter(c => !poor.has(c.action))
+}
 
 /** Pick the move for the player on turn. */
 export function think(g: GameState, opts: ThinkOptions): Thought {
@@ -744,8 +818,7 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
   const cands = candidates(g, shared)
   if (!cands.length) throw new Error('No moves.')
   const margin = opts.margin ?? 0
-  // In the last round there's nothing further to see than who can still take what.
-  const maxDepth = roundsLeft(g) <= 1 ? 1 : opts.depth ?? 40
+  const maxDepth = deepest(g, opts.depth)
   let done: Candidate[] = cands
   let depth = 0
 
@@ -762,11 +835,8 @@ export function think(g: GameState, opts: ThinkOptions): Thought {
         }
       } catch (e) {
         if (!(e instanceof OutOfTime)) throw e
-        // A move searched deeper that beat the old best is still the better choice.
-        if (margin === 0 && round.length) {
-          const best = round.reduce((a, b) => (b.score > a.score ? b : a))
-          if (best.score > done[0].score || best.action === done[0].action) done = [best, ...done.filter(c => c.action !== best.action)]
-        }
+        // Before the first look is done, there are no scores to go by for the rest.
+        done = cutShort(done, round, depth ? margin : 0)
         break
       }
       round.sort((a, b) => b.score - a.score)
@@ -826,7 +896,8 @@ export function analyse(g: GameState, opts: { ms: number; depth?: number; played
   }
   if (!done.length) throw new Error('No moves.')
   let depth = 0
-  for (let d = 1; d <= (opts.depth ?? 40); d++) {
+  const maxDepth = deepest(g, opts.depth)
+  for (let d = 1; d <= maxDepth; d++) {
     const round: Candidate[] = []
     let alpha = -WIN * 2
     try {

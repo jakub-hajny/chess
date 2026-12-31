@@ -84,6 +84,7 @@ export function Room({ code }: { code: string }) {
   const [view, setView] = useState<number | null>(null)
   // Ten players: the one whose pieces are picked out on the board.
   const [spot, setSpot] = useState<Color | null>(null)
+  const satAt = useRef(-Infinity)
   // Every game starts out live, a rematch too.
   const [viewing, setViewing] = useState(round)
   if (viewing !== round) {
@@ -92,6 +93,7 @@ export function Room({ code }: { code: string }) {
     setSpot(null)
   }
   if (!game && view !== null) setView(null)
+  if (!game && spot !== null) setSpot(null)
   // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
   const [look, setLook] = useBoardView()
   const [cam, setCam] = useState(DEFAULT_CAM)
@@ -219,9 +221,10 @@ export function Room({ code }: { code: string }) {
       if (army !== null && canSit(army)) sit(army)
       return
     }
-    // Pressing someone else's piece, with none of your own picked, picks out all of theirs.
-    setSpot(selected == null && !spawning && army !== seat && army !== spot ? army : null)
-    if (promo || past) return
+    // Pressing someone else's piece, with none of your own picked, picks out all of theirs. A move lined up stays, as when they're picked in the list.
+    const picksOut = selected == null && !spawning && army !== null && army !== seat
+    setSpot(picksOut && army !== spot ? army : null)
+    if (promo || past || picksOut) return
     if (spawning && spawnAt.includes(s)) {
       play({ t: 'spawn', piece: spawning, to: s })
       setSpawning(null)
@@ -249,11 +252,14 @@ export function Room({ code }: { code: string }) {
   /** Among ten, a person can have a bot's seat too. Someone who already has one changes places with it. */
   const canSit = (c: Color) => room.phase === 'lobby' && (!room.seats[c] || (ten && !!room.seats[c].bot))
   const sit = (c: Color) => {
+    // The board and the list turn to whoever sits down. The second click of a double click would be on another seat by then.
+    if (performance.now() - satAt.current < 500) return
     if (!name.trim()) {
       showError('Enter your name first.')
       nameInput.current?.focus()
       return
     }
+    satAt.current = performance.now()
     send({ t: 'sit', seat: c, name: name.trim() })
   }
 
@@ -324,6 +330,7 @@ export function Room({ code }: { code: string }) {
             turn={shown?.turn}
             trail={ten && game ? trailOf(game, at, seat) : undefined}
             spot={spot}
+            game={room.round}
           />
           {plates.filter(p => !p.top && !p.below).map(p => p.el)}
           {promo && !past && seat !== null && (
@@ -412,10 +419,11 @@ function lineFor(room: RoomView, game: GameState | null, snap: Snapshot | null, 
 /** In the lobby, at the end of a line in the list of ten: take the seat, or free it. */
 function SeatAction({ room, color, seat, onSit }: { room: RoomView; color: Color; seat: Color | null; onSit?: (c: Color) => void }) {
   const s = room.seats[color]
-  const button = (text: string, act: () => void) => <button type="button" className="link small" onClick={act}>{text}</button>
+  const button = (text: string, act: () => void, key?: string) => <button key={key} type="button" className="link small" onClick={act}>{text}</button>
   return (
     <>
-      {onSit && button('Sit here', () => onSit(color))}
+      {/* Once a bot is removed, "Sit here" is where "Remove" was. As a new button, it doesn't take a double click's second one: see .actions in the styles. */}
+      {onSit && button('Sit here', () => onSit(color), s ? 'bot' : 'free')}
       {seat !== null && s?.bot && button('Remove', () => send({ t: 'unbot', seat: color }))}
       {seat !== null && seat !== color && s && !s.bot && !s.online && button('Free seat', () => send({ t: 'remove', seat: color }))}
     </>

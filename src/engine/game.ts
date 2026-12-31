@@ -279,12 +279,23 @@ function mateCredit(g: GameState, color: Color): Color | undefined {
  * first, and a mate in the last round counts like any other.
  */
 function finalCount(g: GameState, rounds: number) {
+  settleMates(g)
+  if (!g.result) finishByScore(g, `Round ${rounds} was the last.`)
+}
+
+function settleMates(g: GameState) {
   const all = colorsOf(g)
   for (const c of [...all.slice(g.turn), ...all.slice(0, g.turn)]) {
     if (g.active[c] && inCheck(g, c) && !hasLegalMove(g, c) && !canSpawnNow(g, c)) eliminate(g, c, 'checkmate', mateCredit(g, c))
     if (g.result) return
   }
-  finishByScore(g, `Round ${rounds} was the last.`)
+}
+
+/** The game once whoever stands checkmated is out, and the points for it are given: what counts for a bot in the last round. */
+export function withMatesSettled(g0: GameState): GameState {
+  const g = copy(g0)
+  settleMates(g)
+  return g
 }
 
 /**

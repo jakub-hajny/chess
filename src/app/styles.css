@@ -47,7 +47,7 @@
 }
 * { box-sizing: border-box; min-width: 0; }
 html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; overflow-x: clip; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; overflow-x: clip; overflow-wrap: break-word; }
 h1, h2 { font-family: Unbounded, Inter, system-ui, sans-serif; line-height: 1.05; margin: 0; }
 h1 { font-size: clamp(36px, 6vw, 52px); font-weight: 700; }
 h2 { font-size: 20px; font-weight: 500; line-height: 1.25; text-wrap: balance; }
@@ -140,8 +140,11 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .long-board.near { overflow: auto; border-radius: 6px; }
 .long-board.near > div { width: max(150%, calc(var(--across) * 36px)); height: auto; aspect-ratio: var(--across) / var(--up); }
 .long-board.near .board { touch-action: pan-x pan-y pinch-zoom; }
+/* In the board's empty corner, or beside the board as far as there's room: where the squares are small, the button is bigger than the corner. */
+.board-col.hall { container-type: inline-size; }
+.board-wrap.hall { container-type: normal; }
 .zoom {
-  position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  position: absolute; right: calc(-1 * clamp(0px, (100cqw - 100%) / 2, 48px)); bottom: 0; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
   border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg2); color: var(--ink);
 }
 .zoom:hover, .zoom[aria-pressed='true'] { border-color: var(--accent); }
@@ -282,7 +285,7 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .roster { padding: 10px 8px; gap: 12px; }
 .roster h3 { display: flex; gap: 8px; margin: 2px 8px 4px; }
 .side-score { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.roster ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.roster ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
 .line {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 1px 8px; border: 1.5px solid transparent; border-radius: 8px;
   background: none; color: var(--ink); font-size: 14px; text-align: start;
@@ -294,7 +297,9 @@ button.line:hover, .line[aria-pressed='true'] { background: var(--line); }
 .line-mark { flex: none; display: flex; }
 .line .dot { width: 0.85em; height: 0.85em; margin: 0; }
 .line-color { flex: none; width: 3.5em; color: var(--muted); }
-.line-name { flex: 1; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* How someone stands goes under their name when there's no room for both, as beside a clock. */
+.line-who { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; line-height: 1.15; }
+.line-name { flex: 1 1 6em; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .line-name .muted, .line.free .line-name { font-weight: 400; color: var(--muted); }
 .line-status { flex: none; color: var(--pc); font-size: 13px; font-weight: 600; }
 .line.out .line-status { color: var(--muted); }
@@ -315,8 +320,11 @@ button.line:hover, .line[aria-pressed='true'] { background: var(--line); }
   margin-inline-end: 0.45em; vertical-align: 0.05em;
 }
 .actions .primary, .actions .secondary, .panel > .primary { width: 100%; }
-/* A rematch puts a new game's buttons where the old ones were: a double click on "Rematch" mustn't offer a draw as well. */
-.actions { animation: settle 0.5s; }
+/*
+ * A rematch puts a new game's buttons where the old ones were: a double click on "Rematch" mustn't offer a draw as well.
+ * Nor may one on "Start game" pick out a player in the list, or one on "Remove" take the bot's seat.
+ */
+.actions, .roster, .line .link { animation: settle 0.5s; }
 @keyframes settle { from, to { pointer-events: none; } }
 .asking:empty { display: none; }
 /* The running score between the players at the board. */

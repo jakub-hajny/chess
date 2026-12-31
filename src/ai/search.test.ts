@@ -4,7 +4,7 @@ import {
   inCheck, kingSquare, legalMoves, newGame, parseSquare, pseudoMoves, scored, spawnPiece, squareName,
 } from '../engine/index.ts'
 import {
-  type Action, DECIDED, Search, analyse, budget, countOf, levelIn, make, think, unmake, wantsToEnd,
+  type Action, DECIDED, Search, analyse, budget, countOf, cutShort, levelIn, make, think, unmake, wantsToEnd,
 } from './search.ts'
 
 /** A position with only the given pieces; players not listed as active are out. */
@@ -149,6 +149,19 @@ describe('bot search', () => {
     expect(performance.now() - start).toBeLessThan(450)
   })
 
+  it('goes by what a deeper look found, even if time ran out before it was done', () => {
+    const actions = [0, 1, 2, 3, 4].map(to => ({ kind: 'move', from: 0, to }) as Action)
+    const move = (to: number, score: number) => ({ action: actions[to], score })
+    const order = (cs: { action: Action }[]) => cs.map(c => c.action.to)
+    const done = [move(1, 100), move(2, 60), move(3, 50), move(4, -900)]
+    // The best move so far loses something after all, and the next one is better.
+    expect(order(cutShort(done, [move(1, -500), move(2, 0)], 0))).toEqual([2, 1, 3, 4])
+    expect(order(cutShort(done, [move(1, -500)], 0))).toEqual([1, 2, 3, 4])
+    expect(order(cutShort(done, [], 0))).toEqual([1, 2, 3, 4])
+    // A bot that picks among the good ones leaves out only what was found wanting.
+    expect(order(cutShort(done, [move(1, -500), move(2, 0), move(3, -30)], 40))).toEqual([2, 3, 4])
+  })
+
   it('an easy bot still picks among good moves', () => {
     const g = newGame('duel')
     g.board[parseSquare('f3', 'duel')] = { c: 1, t: 'Q' }
@@ -242,6 +255,49 @@ describe('bots among ten', () => {
     late.turn = 9
     late.history.push(...HOMES.slice(0, 9).map((_, c) => turnOf(c as Color)))
     expect(went(late)).toBe('l17-o17')
+  })
+
+  it('in the last round, mates for the points, unless the mate can still be undone', () => {
+    // As above, with a loose pawn to take instead. Whoever is mated has a turn to come, and never gets to play it.
+    const corner = { ten: [4, 'w5', 'w9', 'v11', 'm12', 'w12', 'm20', 'v10'], fives: [5, 'w14', 'w18', 'v20', 'm21', 'w21', 'm28', 'v19'] } as const
+    for (const mode of ['ten', 'fives'] as const) {
+      const [victim, king, home, guard, from, to, pawn, near] = corner[mode]
+      const pieces: [Color, PieceType, string][] = [[victim, 'K', king], [0, 'R', guard], [0, 'R', from], [1, 'P', pawn]]
+      const g = afterRounds(crowd(mode, pieces, [home]), 24)
+      expect(went(g)).toBe(`${from}-${to}`)
+      const v = analyse(g, { ms: 300, played: { kind: 'move', from: parseSquare(from, mode), to: parseSquare(to, mode) } })
+      expect(v.played).toBe(v.score)
+      // Black's knight could take the rook that gives it. Taking the knight is better.
+      expect(went(afterRounds(crowd(mode, [...pieces, [3, 'N', near]], [home]), 24))).toBe(`${guard}-${near}`)
+    }
+    // A king can't take the queen that mates it from the next square if she's guarded.
+    const g = afterRounds(crowd('ten', [[4, 'K', 'w5'], [0, 'Q', 'm16'], [0, 'R', 'v6'], [1, 'P', 'm20']], ['w9']), 24)
+    expect(went(g)).toBe('m16-w6')
+  })
+
+  it('buys a piece only while it has the time to earn its price', () => {
+    const g = { ...crowd('ten', [[0, 'R', 'd16']]), spawn: { Q: 8, R: 4, B: 2, N: 2 }, scores: [30, 28, 0, 0, 0, 0, 0, 0, 0, 0] }
+    const buys = (rounds: number) => think(afterRounds(g, rounds), { ms: 200, depth: 3 }).action.kind === 'spawn'
+    expect([4, 14, 23, 24].map(buys)).toEqual([true, true, false, false])
+  })
+
+  it('five against five isn’t lost when one of the five is mated', () => {
+    // Purple is about to be, in the corner of its bay. Dark has 60 points and four queens all the same.
+    const pieces: [Color, PieceType, string][] = [[0, 'R', 'b11'], [0, 'R', 'h12'], [3, 'Q', 'l31'], [5, 'Q', 'u18'], [7, 'Q', 'p33'], [9, 'Q', 'b23']]
+    const g: GameState = { ...crowd('fives', pieces), turn: 1, scores: [0, 20, 0, 10, 0, 10, 0, 10, 0, 10] }
+    const v = analyse(g, { ms: 300 })
+    expect(v.score).toBeGreaterThan(5000)
+    expect(v.score).toBeLessThan(DECIDED)
+    // With no one else left on Dark's side, it is.
+    const alone = g.active.map((_, c) => c === 1 || c % 2 === 0)
+    expect(analyse({ ...g, active: alone }, { ms: 300 }).score).toBeLessThan(-DECIDED)
+  })
+
+  it('doesn’t take how freely its own pieces stand for a lead', () => {
+    for (const mode of ['ten', 'fives'] as Mode[]) {
+      const g = crowd(mode, [[0, 'R', 'l17'], [0, 'Q', 'm20'], [0, 'B', 'n14']])
+      expect(Math.abs(analyse(g, { ms: 200, depth: 1 }).score - 1700)).toBeLessThan(100)
+    }
   })
 
   it('takes shortcuts that come to the same as the long way round', () => {

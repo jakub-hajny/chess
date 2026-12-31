@@ -33,4 +33,16 @@ export function tagRoom(free: boolean[]): { at: number; wide: number } | null {
   return null
 }
 
-export const shorten = (text: string, max: number): string => (text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text)
+/** The characters as someone reading counts them: an emoji put together from several is one. */
+const letters = (text: string): string[] => (Intl.Segmenter ? Array.from(new Intl.Segmenter().segment(text), s => s.segment) : [...text])
+
+/** A text, or as much of its start as fits, with … after it. */
+export function shorten(text: string, fits: (text: string) => boolean): string {
+  if (fits(text)) return text
+  const all = letters(text)
+  for (let n = all.length - 1; n > 0; n--) {
+    const cut = all.slice(0, n).join('').trimEnd() + '…'
+    if (fits(cut)) return cut
+  }
+  return '…'
+}

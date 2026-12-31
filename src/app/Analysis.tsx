@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Analyser, SEARCH_MS, STOCKFISH_DEPTH } from '../ai/analyser.ts'
 import {
-  type Judgement, type Look, MARK_NAME, MARKS, THRESHOLDS, actionOf, graph as makeGraph, judge, tally, winChance,
+  type Judgement, type Look, MARK_NAME, MARKS, THRESHOLDS, actionOf, graph as makeGraph, judge, lightLead, tally, winChance,
 } from '../ai/review.ts'
 import { type Action, DECIDED, sameAction } from '../ai/search.ts'
 import {
@@ -76,7 +76,7 @@ function evalText(g: GameState, look: Look, name: (c: Color) => string): string 
     }
     case 'teams':
     case 'fives': {
-      const lead = g.turn % 2 === 0 ? cp : -cp
+      const lead = g.mode === 'fives' ? lightLead(g, cp) : g.turn % 2 === 0 ? cp : -cp
       const side = sideName(g.mode, lead > 0 ? 0 : 1)
       if (Math.abs(lead) > DECIDED) return `${side} can force a win.`
       if (Math.abs(lead) < 20) return 'About even.'

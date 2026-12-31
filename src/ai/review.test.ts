@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type MoveRecord, applyMove, newGame, parseSquare } from '../engine/index.ts'
-import { type Look, endLook, judge, markFor, tally, winChance } from './review.ts'
+import { type Look, endLook, judge, lightLead, markFor, tally, winChance } from './review.ts'
 import { DECIDED } from './search.ts'
 
 const sq = (n: string) => parseSquare(n, 'duel')
@@ -59,6 +59,15 @@ describe('analysis verdicts', () => {
     ])
     expect(t[0]).toEqual({ counts: { '??': 1, '?': 0, '?!': 1 }, judged: 2, avg: 5 })
     expect(t[1]).toEqual({ counts: { '??': 0, '?': 0, '?!': 0 }, judged: 1, avg: 0 })
+  })
+
+  it('five against five: says who leads by points and material, unless something is about to happen', () => {
+    const g = { ...newGame('fives'), scores: [0, 0, 3, 0, 0, 0, 0, 0, 0, 0] }
+    const dark = { ...g, turn: 1 as const }
+    // Each side looks a little better on its own turn.
+    expect([lightLead(g, 470), lightLead(dark, -140)]).toEqual([300, 300])
+    expect([lightLead(g, 900), lightLead(dark, 250)]).toEqual([900, -250])
+    expect(lightLead(dark, DECIDED + 100)).toBeLessThan(-DECIDED)
   })
 
   it('scores finished games from the side to move', () => {
