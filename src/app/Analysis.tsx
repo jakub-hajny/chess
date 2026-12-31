@@ -9,6 +9,7 @@ import {
   applyMove, colorName, forTen, geometry, inCheck, isMating, kingSquare, legalMovesFrom, replay, roundLimit, roundOf, scored, sideName, sided, spawnPiece,
   statesOf, toPgn, toSan, twoPlayer,
 } from '../engine/index.ts'
+import { useAccount } from './account.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
 import { BoardOf, ViewBar } from './Board3D.tsx'
@@ -16,10 +17,12 @@ import { useBoardView } from './boardView.ts'
 import { OUT_SHORT, accentOf, colorVars, fillOf, lineOf } from './colors.ts'
 import { EvalGraph } from './EvalGraph.tsx'
 import { HistoryNav, MoveLabel, MoveTable } from './History.tsx'
+import { setOf, setsFor } from './looks.ts'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
 import { BOARD_LABEL, MODE_LINE, names, placeOf, trailOf } from './layout.ts'
 import { Roster } from './Roster.tsx'
+import { useTheme } from './theme.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
 /** A position reached by trying moves, shown the way the board shows a moment of the game. */
@@ -107,7 +110,12 @@ export default function Analysis() {
 
 /** The analysis of a finished game. `intro` goes at the top of the side panel, and `title` in the header. */
 export function AnalysisView({ stored, intro, title = 'Game analysis' }: { stored: StoredGame; intro?: React.ReactNode; title?: string }) {
-  const { game } = stored
+  const { pieces: used, plain } = useTheme()
+  const { me, checked } = useAccount()
+  const { game, armies } = stored
+  // Which army is that of whoever is signed in. Until that's known, it's most likely whoever opened the analysis.
+  const own = checked ? armies?.findIndex(a => a.account !== undefined && a.account === me?.name) : stored.seat
+  const sets = useMemo(() => armies && setsFor(armies, own, used, plain), [armies, own, used, plain])
   const mode = game.mode
   const G = geometry(mode)
   const ten = forTen(mode)
@@ -295,6 +303,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
         turn={snap.turn}
         trail={ten && !line ? trailOf(game, view, stored.seat ?? null) : undefined}
         spot={spot}
+        sets={sets}
       />
       {plates.filter(p => !p.top && !p.below).map(p => p.el)}
       {promo && (
@@ -303,7 +312,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
           <div>
             {PROMOS.map(p => (
               <button key={p} aria-label={p} onClick={() => play(promo.from, promo.to, p)}>
-                <PieceIcon t={p} fill={fillOf(mode, shown.turn)} line={lineOf(mode, shown.turn)} size={48} />
+                <PieceIcon t={p} set={setOf(sets ?? used, shown.turn)} fill={fillOf(mode, shown.turn)} line={lineOf(mode, shown.turn)} size={48} />
               </button>
             ))}
           </div>

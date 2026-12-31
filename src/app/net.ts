@@ -31,6 +31,8 @@ export interface RoomStore {
   conn: Conn
   room: RoomView | null
   seat: Color | null
+  /** The seat is that of whoever is signed in here, as far as the room has said. */
+  own: boolean
   /** Server clock minus ours, for countdowns. */
   skew: number
   error: string | null
@@ -68,7 +70,7 @@ export const store = {
 }
 
 export const useRoom = create<RoomStore>(() => ({
-  code: null, conn: 'connecting', room: null, seat: null, skew: 0, error: null, name: store.get('name') ?? '', premove: null, unsent: null,
+  code: null, conn: 'connecting', room: null, seat: null, own: false, skew: 0, error: null, name: store.get('name') ?? '', premove: null, unsent: null,
 }))
 
 /** One turn of one game: `since` moves on with every move, and a new game starts it afresh. */
@@ -119,6 +121,11 @@ const loadBots = async () => (bots ??= await import('./bots.ts'))
 /** The room this page should be connected to. */
 let wanted: string | null = null
 let ws: WebSocket | null = null
+/**
+ * The connection on which the server last said who this is. After signing in or out, it stays open until the next one has got
+ * that far: to the others at the board, the player never leaves.
+ */
+let settled: WebSocket | null = null
 /** The server has said whose connection this is. Until it has, it can't take this player's moves. */
 let known = false
 export const seatKnown = () => known
@@ -131,6 +138,8 @@ export function showError(msg: string) {
   useRoom.setState({ error: msg })
   errorTimer = setTimeout(() => useRoom.setState({ error: null }), 4000)
 }
+
+export const connected = () => ws?.readyState === WebSocket.OPEN
 
 export function send(msg: ClientMsg) {
   if (ws?.readyState !== WebSocket.OPEN) return showError('Reconnecting… try again in a moment.')
@@ -237,25 +246,28 @@ for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventList
 function renew() {
   if (!wanted) return
   useRoom.setState({ conn: 'retrying' })
-  replace(wanted)
+  hangUp()
+  open(wanted)
 }
 
-/** Opens a new connection in place of the one there is, without waiting for that to close: a dead one takes its time. */
-function replace(code: string) {
-  const old = ws
-  ws = null
-  old?.close()
-  clearTimeout(retryTimer)
-  open(code)
+/** Closes what there is, without waiting for that to happen: a dead connection takes its time. */
+function hangUp() {
+  const old = [ws, settled]
+  ws = settled = null
+  clearInterval(watch)
+  for (const sock of old) sock?.close()
 }
 
+/** Opens a connection. One that was only just being opened is given up: browsers open one at a time, so if it's stuck, it would hold this one up. */
 function open(code: string) {
+  clearTimeout(retryTimer)
+  if (ws !== settled) ws?.close()
   const sock = new WebSocket(`${SERVER}/rooms/${code}/ws`)
   ws = sock
   known = false
   let heard = false
   /** A new seat in the room, to be taken along with the room's next update: a rematch swaps sides, and the old game shouldn't flash up from the other one. */
-  let moved: { seat: Color | null } | null = null
+  let moved: Pick<RoomStore, 'seat' | 'own'> | null = null
   keepWatch(() => heard)
   sock.onopen = () => {
     if (ws !== sock) return
@@ -286,12 +298,15 @@ function open(code: string) {
       if (bots || m.room.botRunner !== null) void loadBots().then(b => b.runBots(), reloadIfUpdated)
     } else if (m.t === 'you') {
       store.set('seat:' + code, m.token)
+      const mine = { seat: m.seat, own: !!m.own }
       if (known) {
-        moved = { seat: m.seat }
+        moved = mine
         return
       }
       known = true
-      useRoom.setState({ seat: m.seat })
+      settled?.close()
+      settled = sock
+      useRoom.setState(mine)
       // What was sent just before the last connection died may never have arrived.
       const { unsent } = useRoom.getState()
       if (unsent && m.seat !== null) play(unsent)
@@ -303,9 +318,9 @@ function open(code: string) {
     }
   }
   sock.onclose = async () => {
+    // Another has taken its place.
     if (ws !== sock) return
-    ws = null
-    clearInterval(watch)
+    hangUp()
     if (!heard) {
       // Never got in: find out whether the room exists at all.
       const res = await fetch(`${HTTP}/rooms/${code}`, { signal: AbortSignal.timeout(5000) }).catch(() => null)
@@ -325,24 +340,22 @@ export function connect(code: string) {
   disconnect()
   retries = 0
   seen = null
-  useRoom.setState({ code, conn: 'connecting', room: null, seat: null, error: null, premove: null, unsent: null })
+  useRoom.setState({ code, conn: 'connecting', room: null, seat: null, own: false, error: null, premove: null, unsent: null })
   wanted = code
   open(code)
 }
 
 /** Connects again, keeping what's on screen: after signing in or out, so the room knows who this is. */
 export function reconnect() {
-  if (wanted && ws) replace(wanted)
+  useRoom.setState({ own: false })
+  if (wanted && ws) open(wanted)
 }
 
 export function disconnect() {
   wanted = null
   bots?.stopBots()
   clearTimeout(retryTimer)
-  clearInterval(watch)
-  const sock = ws
-  ws = null
-  sock?.close()
+  hangUp()
 }
 
 /** The page is on screen again, or the network is back: see at once whether the connection survived, or start on a new one. */
@@ -353,7 +366,7 @@ function wake() {
     ask()
   } else {
     retries = 0
-    replace(wanted)
+    open(wanted)
   }
 }
 document.addEventListener('visibilitychange', () => {

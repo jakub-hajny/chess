@@ -1,7 +1,9 @@
+import { type AddressInfo, type Socket, connect, createServer } from 'node:net'
 import { type Page, expect, test } from '@playwright/test'
 import { parseSquare } from '../src/engine/index.ts'
 import type { RoomView } from '../src/protocol.ts'
 import { GAME_SERVER } from '../playwright.config.ts'
+import { newName, newRoom, signUp } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -50,6 +52,44 @@ async function lineOf(page: Page) {
   }
 }
 
+/**
+ * Leads a page's connections to the game server through one that can lose new ones, as a bad signal does: they get no answer at all,
+ * not even that they've failed. Unlike with `lineOf`, it's the browser that waits for them.
+ */
+async function tunnel(page: Page) {
+  let signal = true
+  const lost: Socket[] = []
+  const server = createServer(from => {
+    from.on('error', () => {})
+    if (!signal) return void lost.push(from)
+    const to = connect(GAME_SERVER, 'localhost')
+    to.on('error', () => {})
+    from.pipe(to).pipe(from)
+  })
+  await new Promise<void>(done => server.listen(0, 'localhost', done))
+  await page.addInitScript(port => {
+    const Real = WebSocket
+    window.WebSocket = class extends Real {
+      constructor(url: string | URL) {
+        const to = new URL(url)
+        if (to.pathname.startsWith('/rooms/')) to.port = port
+        super(to)
+      }
+    }
+  }, String((server.address() as AddressInfo).port))
+  return {
+    signal: (on: boolean) => {
+      signal = on
+    },
+    /** How many connections have been lost. */
+    lost: () => lost.length,
+    close: () => {
+      for (const socket of lost) socket.destroy()
+      server.close()
+    },
+  }
+}
+
 const square = (page: Page, name: string) => page.locator(`svg.board polygon[data-s="${parseSquare(name, 'duel')}"]`)
 
 /** A page in a new 1v1 room, seated as White. */
@@ -68,15 +108,18 @@ async function host(page: Page) {
 async function guest(code: string) {
   const ws = new WebSocket(`ws://localhost:${GAME_SERVER}/rooms/${code}/ws`)
   let room: RoomView | null = null
+  const rooms: RoomView[] = []
   ws.onmessage = e => {
     const m = JSON.parse(String(e.data))
-    if (m.t === 'state') room = m.room
+    if (m.t === 'state') rooms.push((room = m.room))
   }
   await new Promise(resolve => (ws.onopen = resolve))
   ws.send(JSON.stringify({ t: 'hello' }))
   ws.send(JSON.stringify({ t: 'sit', seat: 1, name: 'Ben' }))
   return {
     room: () => room!,
+    /** The room at every step so far. */
+    rooms,
     moves: () => room!.game!.history.map(m => m.text),
     move: (from: string, to: string) => ws.send(JSON.stringify({ t: 'move', from: parseSquare(from, 'duel'), to: parseSquare(to, 'duel') })),
     close: () => ws.close(),
@@ -141,6 +184,40 @@ test('without a signal, the page says so and the others see it; the move goes ou
   expect(ben.room().seats[0]!.online).toBe(true)
   expect(ben.moves()).toEqual(['d2-d4'])
   ben.close()
+})
+
+test('a connection that gets nowhere is given up as soon as the player is back, but not the one they had before', async ({ page }) => {
+  const back = () => page.evaluate(() => dispatchEvent(new Event('online')))
+  const line = await tunnel(page)
+  line.signal(false)
+  await page.goto(`/g/${await newRoom('duel')}`)
+  await expect.poll(line.lost).toBeGreaterThan(0)
+  line.signal(true)
+  await back()
+  // Left to itself, the browser would wait until the page gives up on it: ten seconds.
+  await page.getByPlaceholder('e.g. Jakub').fill('Ana', { timeout: 4000 })
+  await page.getByRole('button', { name: 'White Sit here' }).click()
+  await expect(page.getByText('You’re White.')).toBeVisible()
+  const ben = await guest(page.url().split('/').pop()!)
+  await expect.poll(() => ben.room()?.seats[0]?.online).toBe(true)
+
+  // They sign in, in another tab. The room is to know, but the connection for that gets nowhere either.
+  const [lost, from] = [line.lost(), ben.rooms.length]
+  line.signal(false)
+  const tab = await page.context().newPage()
+  await tab.goto('/')
+  const name = newName()
+  await signUp(tab, name)
+  await expect.poll(line.lost).toBeGreaterThan(lost)
+  await back()
+  await expect.poll(line.lost).toBeGreaterThan(lost + 1)
+  line.signal(true)
+  await back()
+  await expect.poll(() => ben.room().seats[0]!.name, { timeout: 4000 }).toBe(name)
+  // To Ben, they've been there all along.
+  expect(ben.rooms.slice(from).filter(r => !r.seats[0]!.online)).toEqual([])
+  ben.close()
+  line.close()
 })
 
 test('a bot plays on when the connection dies with its move', async ({ page }) => {

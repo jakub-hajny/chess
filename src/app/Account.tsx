@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { PASSWORD_MIN } from '../protocol.ts'
+import { progress } from '../levels.ts'
 import { problem, signIn, signUp, useAccount } from './account.ts'
+import { LevelRing, LevelsLink } from './LevelParts.tsx'
 import { navigate } from './nav.ts'
 
 /** A small person mark beside the name of someone playing with an account. */
@@ -20,12 +22,23 @@ export function ProfileLink({ name, className }: { name: string; className?: str
   return <a href={href} className={className} onClick={e => { e.preventDefault(); navigate(href) }}>{name}</a>
 }
 
-/** The header's corner: your name, linking to your profile, or a button to sign in. */
+/** The header's corner: your level and your name, linking to your profile, or a button to sign in. */
 export function AccountButton() {
   const { me, checked } = useAccount()
-  const [open, setOpen] = useState(false)
   if (!checked) return <span className="account-slot" />
-  if (me) return <ProfileLink name={me.name} className="account-slot me" />
+  if (!me) return <SignInButton />
+  const { level } = progress(me.xp)
+  return (
+    <span className="account-slot mine">
+      <LevelsLink className="level-link" aria-label={`Level ${level}`} title={`Level ${level}`}><LevelRing xp={me.xp} /></LevelsLink>
+      <ProfileLink name={me.name} className="account-slot me" />
+    </span>
+  )
+}
+
+/** On its own, so that a dialog left open doesn't come back when someone who signed in in another tab signs out again. */
+function SignInButton() {
+  const [open, setOpen] = useState(false)
   return (
     <>
       <button className="secondary small account-slot" onClick={() => setOpen(true)}>Sign in</button>

@@ -6,6 +6,7 @@ import { useAccount } from './account.ts'
 import { Board } from './Board.tsx'
 import { Board3D } from './Board3D.tsx'
 import { ASPECT } from './view3d.ts'
+import { LevelCard } from './LevelParts.tsx'
 import { MyGames } from './MyGames.tsx'
 import { navigate } from './nav.ts'
 import { TooMany, createRoom, setName, useRoom } from './net.ts'
@@ -144,6 +145,8 @@ export function Home() {
             <button className="secondary">Join</button>
           </form>
           {error && <p className="error" role="alert">{error}</p>}
+
+          <LevelCard />
 
           <div className="card in-person">
             <h3>Playing in person?</h3>

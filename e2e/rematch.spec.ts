@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { caller, host, join, newRoom, play, resign } from './helpers.ts'
+import { type WebSocket, expect, test } from '@playwright/test'
+import { caller, host, join, newName, newRoom, play, resign, signUp } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -180,4 +180,48 @@ test('no one is started into a rematch after leaving, and a watcher can’t ask 
   await expect(page.getByRole('heading', { name: 'Everyone’s here' })).toBeVisible()
   expect(back.room().seats.some(s => s?.ready)).toBe(false)
   for (const p of [back, watcher]) p.close()
+})
+
+test('whoever signs in while they wait for a rematch, in another tab too, hasn’t left and still wants it', async ({ page }) => {
+  const lines: WebSocket[] = []
+  page.on('websocket', ws => {
+    if (ws.url().includes('/rooms/')) lines.push(ws)
+  })
+  const ben = await caller(await host(page))
+  ben.send({ t: 'sit', seat: 1, name: 'Ben' })
+  await page.getByRole('button', { name: 'Start game' }).click()
+  await expect(page.getByRole('heading', { name: 'Your move' })).toBeVisible()
+  ben.send({ t: 'resign' })
+  await page.getByRole('button', { name: 'Rematch' }).click()
+  await expect.poll(() => ben.room().seats[0]!.ready).toBe(true)
+
+  // They're back in the game's tab while it's still connecting again.
+  await page.evaluate(() => {
+    const Real = WebSocket
+    window.WebSocket = class extends Real {
+      constructor(url: string | URL) {
+        super(url)
+        window.WebSocket = Real
+        queueMicrotask(() => document.dispatchEvent(new Event('visibilitychange')))
+      }
+    }
+  })
+  const from = ben.rooms.length
+  const tab = await page.context().newPage()
+  await tab.goto('/')
+  const name = newName()
+  await signUp(tab, name)
+  await expect.poll(() => ben.room().seats[0]!.name).toBe(name)
+  await tab.goto(`/u/${name}`)
+  await tab.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+  await page.waitForTimeout(500)
+  // Ben has only seen the name change.
+  expect(ben.rooms.slice(from).filter(r => !r.seats[0]!.online || !r.seats[0]!.ready)).toEqual([])
+  // No connection from before is left open: the room would take it for one more page they're looking at.
+  expect(lines.filter(l => !l.isClosed())).toHaveLength(1)
+  await expect(page.getByText('Waiting for Ben.')).toBeVisible()
+  ben.send({ t: 'again' })
+  await expect(page.getByRole('heading', { name: 'Ben to move' })).toBeVisible()
+  ben.close()
 })

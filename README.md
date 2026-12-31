@@ -14,7 +14,7 @@ Chess and checkers you play online with friends. One player creates a game and s
 
 **Ten players** share a hall 34 squares long and 23 wide, with a bay for each army along its walls: three on each long side, two on each short one. Each king starts in a row of its own behind the rest of its army, so there's no castling. Captures and mates score as in free-for-all, and the most points win after 25 rounds; without a limit, games between bots went on for hundreds of moves. The colors go light, dark, light, dark around the hall, and in 5v5 those are the two sides, each with its points added together. Names, scores and clocks are in a list beside the board (`src/app/Roster.tsx`), where pressing a player picks out their army. Thin lines on the board show what has moved since your last turn. On a phone the board stands upright, and a button shows it closer. One press fills every free seat with bots, and a friend who comes later can sit down in a bot's place. Games for ten are unrated. The board is `hall()` in `src/engine/geometry.ts`.
 
-**Checkers** uses Czech rules (česká dáma) in its four modes: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet. The rules are in `src/engine/checkers.ts`.
+**Checkers** uses Czech rules (česká dáma) in its four modes: men move and take diagonally forward only, kings fly any distance, taking is compulsory and a king's capture comes first. On the cross and six-sided boards, a man moves where a pawn of its color would capture, and kings follow the bishops' diagonals. There are no points: a player with no pieces or no move is out and leaves the board, and the last one standing wins (in 2v2, the last side). Checkers games are unrated, aren't kept on profiles, and have no bots or analysis yet, but a win counts towards [levels](#levels). The rules are in `src/engine/checkers.ts`.
 
 Games can be timed, with presets from bullet (1 minute a side) to classical, or any time you type in: up to 3 hours a side, and up to a minute added after each move.
 
@@ -88,6 +88,16 @@ One Elo rating for every mode but 4D and the two for ten players, from rated gam
 - **Free-for-all and 3 players:** players are placed by the result (winners first, then by score, then by who stayed in longest), and every pair counts as a game between them. A player's change is K ÷ (players − 1) × the sum of (result − expected), so a four-player game moves a rating about as much as one 1v1 game.
 - When a rated game ends, the room saves the game and every player's new rating in one database batch. If the database is down, the room keeps the finished game and tries again, after 5 seconds and then less and less often, even once the players have gone on to a rematch. Profiles show the rating, the highest so far, won, drawn and lost, and a graph of the last 200 rated games. The top 100 are at `/leaderboard`.
 
+### Levels
+
+Winning against other people earns experience (XP), and every level from 2 to 20 unlocks a set of pieces or a board. They're all at `/levels`, where anyone can see how they look. The rules are in `src/levels.ts`.
+
+- **A win is worth 100 XP for every person beaten**, shared between the winners: 100 in 1v1 and in 2v2, 300 in a free-for-all against three. Bots don't count, nor does anyone who left before they'd had five turns. Every mode counts, rated or not, and so does checkers.
+- **Level 2 takes 100 XP**, and each level after it takes 50 more than the last, up to 1,000. Levels never reset, and go on after the last reward.
+- The room adds the XP in the same database batch as the saved game. The `xp_gains` table says which game gave whom how much, so a game that has to be saved again isn't counted twice. Games from before there were levels were counted by the migration. What a win has brought stays with the room until the next game starts: anyone can go back to the lobby at once, and the winner still hears of a new level there.
+- **Pieces** (`src/app/sets/`) are shapes filled with the player's color, so a set works for every army. Everyone at the board sees each player's own, unless they switch other players' off, and so does whoever opens a saved game. **Boards** (colors in `src/app/boards.css`, patterns in `src/app/boards.ts`) are only on the player's own screen. The server allows only what a player's level has unlocked.
+- To add a reward, draw the set or the board, add its name to `PIECES` or `BOARDS`, and put it at the end of `REWARDS`. Then run `npm run deploy:server` before you push the page: the server has to know it too.
+
 ## Develop
 
 ```bash
@@ -110,11 +120,11 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, come back to them from the home page, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, come back to them from the home page, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed. With `PORT_SHIFT=1000` they use other ports, for running them in two copies of the project at once.
 
 ## Deploy
 
-You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/`, `src/engine/`, `src/alerts.ts` or `src/protocol.ts` changes, and `npm run db:migrate` before it whenever `migrations/` gains a file.
+You need to do the steps below once. After that, pushing to `main` redeploys the page. Run `npm run deploy:server` whenever `server/`, `src/engine/`, `src/levels.ts`, `src/alerts.ts` or `src/protocol.ts` changes, and `npm run db:migrate` before it whenever `migrations/` gains a file.
 
 A new version of the page replaces the files of the one before. A page left open since then reloads itself when it needs a part it hadn't loaded yet (`src/app/update.ts`).
 

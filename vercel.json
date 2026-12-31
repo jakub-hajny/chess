@@ -6,7 +6,8 @@
     { "source": "/clock", "destination": "/index.html" },
     { "source": "/u/:name", "destination": "/index.html" },
     { "source": "/game/:id", "destination": "/index.html" },
-    { "source": "/leaderboard", "destination": "/index.html" }
+    { "source": "/leaderboard", "destination": "/index.html" },
+    { "source": "/levels", "destination": "/index.html" }
   ],
   "headers": [
     {

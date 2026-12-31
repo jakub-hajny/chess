@@ -5,6 +5,7 @@ import {
   canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, forTen, geometry, inCheck, isCheckers, kingSquare, legalMovesFrom,
   premoveTargets, ratable, replay, roundLimit, roundOf, scored, sideName, sided, spawnSquares, squareName, teamOf, twoPlayer,
 } from '../engine/index.ts'
+import type { PiecesId } from '../levels.ts'
 import { type RoomView, type SeatView, awayLimit } from '../protocol.ts'
 import { AccountButton, AccountMark } from './Account.tsx'
 import { useAccount } from './account.ts'
@@ -19,12 +20,15 @@ import { storeGame } from './analysisStore.ts'
 import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, placeOf, signedChange, trailOf } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
 import { ModePicker, VariantPicker } from './Home.tsx'
+import { LooksPanel, XpGain } from './LevelParts.tsx'
+import { armyOf, setsFor } from './looks.ts'
 import { navigate } from './nav.ts'
 import { connect, disconnect, play, send, setName, setPremove, showError, useRoom } from './net.ts'
 import { PieceIcon } from './pieces.tsx'
 import { type Line, Roster } from './Roster.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
+import { useTheme } from './theme.ts'
 import { clockLong, waitText } from './time.ts'
 import { useNow } from './useNow.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
@@ -46,7 +50,7 @@ export function Room({ code }: { code: string }) {
     }
   }, [code])
 
-  const { conn, room, seat, error, premove, unsent } = useRoom()
+  const { conn, room, seat, own: seatOwn, error, premove, unsent } = useRoom()
   const typed = useRoom(s => s.name)
   // Signed in, you play under your account name.
   const me = useAccount(s => s.me)
@@ -60,6 +64,12 @@ export function Room({ code }: { code: string }) {
   useEffect(() => {
     if (phase === 'playing' && matchMedia('(max-width: 899px)').matches) scrollTo({ top: 0, behavior: 'smooth' })
   }, [phase, round])
+  // When a game ends, the panel beside the board goes back up to where it says how.
+  const panel = useRef<HTMLElement>(null)
+  const over = !!game?.result
+  useEffect(() => {
+    if (over) panel.current?.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [over, round])
 
   // A promotion or spawn pick only holds for the position it was made in: any new move clears it.
   // A selected piece stays selected until you move, so you can pick one while others play.
@@ -97,6 +107,13 @@ export function Room({ code }: { code: string }) {
   // 4D: drawn in 3D or as a flat grid, and where the 3D view looks from.
   const [look, setLook] = useBoardView()
   const [cam, setCam] = useState(DEFAULT_CAM)
+  // Whose pieces are from which set. It stays the same list while nobody picks others, so the board isn't drawn again.
+  const { pieces, plain } = useTheme()
+  // The player's own go by their name, not by the seat: when they come back with others, they have those before the room has said which seat is theirs.
+  // As long as the page can't find out who they are, it has the room's word for both.
+  const own = me ? room?.seats.findIndex(s => s?.account && s.name === me.name) : seatOwn ? seat : null
+  const worn = room ? setsFor(room.seats, own, me && pieces, plain).join() : ''
+  const sets = useMemo(() => worn.split(',') as PiecesId[], [worn])
   const at = view === null || view >= total ? total : view
   const past = at < total
   const go = (ply: number) => setView(ply >= total ? null : Math.max(0, ply))
@@ -331,6 +348,7 @@ export function Room({ code }: { code: string }) {
             trail={ten && game ? trailOf(game, at, seat) : undefined}
             spot={spot}
             game={room.round}
+            sets={sets}
           />
           {plates.filter(p => !p.top && !p.below).map(p => p.el)}
           {promo && !past && seat !== null && (
@@ -339,7 +357,7 @@ export function Room({ code }: { code: string }) {
               <div>
                 {PROMOS.map((p: Promo) => (
                   <button key={p} aria-label={p} onClick={() => { play({ t: 'move', ...promo, promo: p }); setPromo(null); setSelected(null) }}>
-                    <PieceIcon t={p} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={48} />
+                    <PieceIcon t={p} set={sets[seat]} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={48} />
                   </button>
                 ))}
               </div>
@@ -355,16 +373,17 @@ export function Room({ code }: { code: string }) {
         )}
         </div>
 
-        <aside className="panel">
+        <aside className="panel" ref={panel}>
           {room.phase === 'lobby'
             ? <Lobby room={room} seat={seat} name={name} nameInput={nameInput} roster={roster} />
             : (
-              <GamePanel key={room.round} room={room} game={room.game!} seat={seat} at={at} onGo={go} roster={roster}
+              <GamePanel key={room.round} room={room} game={room.game!} seat={seat} sets={sets} at={at} onGo={go} roster={roster}
                 shop={game?.spawn && seat !== null && game.active[seat] && !game.result && (
-                  <SpawnShop spawn={game.spawn} mode={mode} color={seat} score={game.scores[seat]} canAct={myTurn} squares={spawnAt.length}
+                  <SpawnShop spawn={game.spawn} mode={mode} color={seat} set={sets[seat]} score={game.scores[seat]} canAct={myTurn} squares={spawnAt.length}
                     picked={spawning} onPick={setSpawning} />
                 )} />
             )}
+          <LooksPanel room={room} seat={seat} />
           <details className="card">
             <summary>Rules</summary>
             <Rules only={variant} />
@@ -544,6 +563,8 @@ function Lobby({ room, seat, name, nameInput, roster }: {
         )}
       </div>
 
+      <XpGain room={room} game={null} seat={seat} />
+
       {roster}
       {forTen(room.mode) && (
         <div className="card">
@@ -661,8 +682,9 @@ function RatedPicker({ room, seat, signedIn }: { room: RoomView; seat: Color | n
   )
 }
 
-function GamePanel({ room, game, seat, at, onGo, roster, shop }: {
-  room: RoomView; game: GameState; seat: Color | null; at: number; onGo: (ply: number) => void; roster: React.ReactNode; shop: React.ReactNode
+function GamePanel({ room, game, seat, sets, at, onGo, roster, shop }: {
+  room: RoomView; game: GameState; seat: Color | null; sets: PiecesId[]; at: number; onGo: (ply: number) => void
+  roster: React.ReactNode; shop: React.ReactNode
 }) {
   const [confirm, setConfirm] = useState(false)
   const premove = useRoom(s => s.premove)
@@ -703,7 +725,7 @@ function GamePanel({ room, game, seat, at, onGo, roster, shop }: {
         {standing && <p className="standing">{standing}</p>}
         {premove && premoved && seat !== null && (
           <p className="premove-note">
-            <PieceIcon t={premoved.t} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={20} />
+            <PieceIcon t={premoved.t} set={sets[seat]} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={20} />
             <span>Premove {squareName(premove.from, mode)} → {squareName(premove.to, mode)}, played on your turn.</span>
             <button className="link" onClick={() => setPremove(null)}>Cancel</button>
           </p>
@@ -732,6 +754,8 @@ function GamePanel({ room, game, seat, at, onGo, roster, shop }: {
             ? ` · your partner is ${who(room, teamOf(mode, seat).find(c => c !== seat)!)}` : ` · you play for ${sideName(mode, seat)}`)}
         </p>
       </div>
+
+      <XpGain room={room} game={game} seat={seat} />
 
       {roster}
 
@@ -793,7 +817,8 @@ function AfterGame({ room, game, seat }: { room: RoomView; game: GameState; seat
   const { mode } = game
   const analyse = !isCheckers(game) && (
     <button className={seat === null ? 'primary' : 'secondary'} onClick={() => {
-      storeGame({ game, names: colorsOf(mode).map(c => who(room, c)), code: room.code, seat })
+      const colors = colorsOf(mode)
+      storeGame({ game, names: colors.map(c => who(room, c)), code: room.code, seat, armies: colors.map(c => armyOf(room.seats[c])) })
       navigate('/analysis')
     }}>Analyse this game</button>
   )

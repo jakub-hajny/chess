@@ -3,6 +3,7 @@
 // with whatever the engine has worked out so far.
 import type { Look } from '../ai/review.ts'
 import type { Color, GameState } from '../engine/index.ts'
+import type { Army } from './looks.ts'
 
 const KEY = 'crossboard:analysis'
 
@@ -17,6 +18,8 @@ export interface StoredGame {
   back?: string
   /** The seat of whoever opened the analysis, to show the board from their side. */
   seat?: Color | null
+  /** By color, whose pieces are from which set. Not there for a game on one device: both sides use its player's. */
+  armies?: Army[]
   /** What the engine made of each position so far. */
   looks?: (Look | null)[]
 }

@@ -10,6 +10,7 @@ import { AnalysisView } from './Analysis.tsx'
 import { type StoredGame, loadGame, storeGame } from './analysisStore.ts'
 import { BotIcon } from './BotPicker.tsx'
 import { MODE_TITLE, dateText, signedChange } from './layout.ts'
+import { armyOf } from './looks.ts'
 import { Header } from './Profile.tsx'
 import { clockLong } from './time.ts'
 
@@ -29,8 +30,9 @@ export default function SavedGame({ id }: { id: string }) {
       const me = useAccount.getState().me?.name.toLowerCase()
       const mine = saved.players.findIndex(p => p.account && p.name.toLowerCase() === me)
       const seat = mine >= 0 ? (mine as Color) : null
-      if (!same) storeGame({ game: saved.game, names, seat })
-      setData({ saved, stored: { v: 1, game: saved.game, names, seat, looks: same ? before.looks : undefined } })
+      const armies = saved.players.map(armyOf)
+      if (!same) storeGame({ game: saved.game, names, seat, armies })
+      setData({ saved, stored: { v: 1, game: saved.game, names, seat, armies, looks: same ? before.looks : undefined } })
     }, (e: Error) => live && setError(e.message))
     return () => {
       live = false

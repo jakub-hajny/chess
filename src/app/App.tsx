@@ -11,12 +11,14 @@ const ChessClock = lazyPage(() => import('./ChessClock.tsx'))
 const Profile = lazyPage(() => import('./Profile.tsx'))
 const SavedGame = lazyPage(() => import('./SavedGame.tsx'))
 const Leaderboard = lazyPage(() => import('./Leaderboard.tsx'))
+const Levels = lazyPage(() => import('./Levels.tsx'))
 
 const PAGES: [RegExp, React.LazyExoticComponent<() => React.JSX.Element>, string][] = [
   [/^\/analysis\/?$/, Analysis, 'Opening the analysis…'],
   [/^\/local\/?$/, Local, 'Setting up the board…'],
   [/^\/clock\/?$/, ChessClock, 'Opening the clock…'],
   [/^\/leaderboard\/?$/, Leaderboard, 'Loading the leaderboard…'],
+  [/^\/levels\/?$/, Levels, 'Opening the levels…'],
 ]
 
 export function App() {

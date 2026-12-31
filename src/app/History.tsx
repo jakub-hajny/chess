@@ -26,7 +26,7 @@ function Square({ mode, s }: { mode: Mode; s: number }) {
   )
 }
 
-/** A move in short form: piece icon, × for a capture, target square, + or #. */
+/** A move in short form: piece icon, × for a capture, target square, + or #. The icons are the classic ones for everybody: they're the clearest this small. */
 export function MoveLabel({ mode, m, mate, checkers }: { mode: Mode; m: MoveRecord; mate: boolean; checkers?: boolean }) {
   const mark = mate ? '#' : m.checks.length ? '+' : ''
   const icon = (t: MoveRecord['piece']) => <PieceIcon t={t} fill={fillOf(mode, m.color)} line={lineOf(mode, m.color)} size={17} checkers={checkers} />

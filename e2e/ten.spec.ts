@@ -223,6 +223,8 @@ test('on a phone the long board stands up, and a button shows it closer', async 
 
   const size = async () => (await page.locator(`svg.board polygon[data-s="${armyOf(0)}"]`).boundingBox())!.width
   expect(await size()).toBeLessThan(18)
+  // The page first glides up to the board: a button that's moving is scrolled somewhere else by Playwright, to get at it.
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0)
   await page.getByRole('button', { name: 'Show the board closer' }).click()
   expect(await size()).toBeGreaterThanOrEqual(36)
   // It starts at White's own king, and a swipe looks elsewhere without moving anything.

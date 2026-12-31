@@ -2,8 +2,14 @@ import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from '
 import { type Board as BoardT, type Color, type Geometry, type Mode, type Move, type Pt, forTen, geometry, kingSquare, twoPlayer } from '../engine/index.ts'
 import { useTall } from './boardView.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
+import type { BoardId, PiecesId } from '../levels.ts'
+import { TEXTURES } from './boards.ts'
 import { arrowShape, shorten, shrink, tagRoom } from './draw.ts'
+import { setOf } from './looks.ts'
+import { edgesOf, patchesOf } from './patches.ts'
 import { PieceGlyph } from './pieces.tsx'
+import { Texture } from './Texture.tsx'
+import { useTheme } from './theme.ts'
 
 interface Props {
   mode: Mode
@@ -42,6 +48,10 @@ interface Props {
   spot?: Color | null
   /** Ten players: which game in a row this is. The closer view starts each one at the player's own army. */
   game?: number
+  /** Whose pieces are from which set, by color. Without it, they're all from the player's own. */
+  sets?: PiecesId[]
+  /** Another board than the player's own, to show what it's like. */
+  skin?: BoardId
 }
 
 /** The board as one player sees it: every square's outline and middle, turned so their side is at the bottom. */
@@ -106,13 +116,14 @@ function viewOf(mode: Mode, viewer: Color, tall: boolean): View {
 }
 
 // The squares and the pieces are drawn again only when they change, not with every step of a drag: ten armies make a thousand shapes.
-const Squares = memo(({ v }: { v: View }) => (
+const Squares = memo(({ v, skin }: { v: View; skin: BoardId }) => (
   <>
     {v.G.cells.map(s => {
       const fill = v.G.shade[s] ? 'var(--sq-dark)' : 'var(--sq-light)'
       // The thin edge in the square's own color closes hairline gaps between neighbors.
       return <polygon key={s} data-s={s} points={v.points[s]} fill={fill} stroke={fill} strokeWidth="0.02" />
     })}
+    {TEXTURES[skin] && <Texture board={skin} patches={patchesOf(v.G, v.poly)} edges={edgesOf(v.G, v.poly)} />}
     {v.labels.map(l => (
       <text key={'n' + l.text} className="board-name" x={l.x} y={l.y} fontSize="0.42" fill="var(--muted)" pointerEvents="none">{l.text}</text>
     ))}
@@ -120,14 +131,14 @@ const Squares = memo(({ v }: { v: View }) => (
 ))
 
 /** `lifted`: the square of a piece being dragged, which is drawn elsewhere. */
-const Pieces = memo(({ mode, v, board, lifted, upsideDown, checkers, spot }: {
-  mode: Mode; v: View; board: BoardT; lifted: number | null; upsideDown: Color | null; checkers: boolean; spot: Color | null
+const Pieces = memo(({ mode, v, board, sets, lifted, upsideDown, checkers, spot }: {
+  mode: Mode; v: View; board: BoardT; sets: PiecesId | PiecesId[]; lifted: number | null; upsideDown: Color | null; checkers: boolean; spot: Color | null
 }) => board.map((p, s) => {
   if (!p || lifted === s) return null
   const [x, y] = v.center[s]
   const size = v.size[s]
   const glyph = (
-    <PieceGlyph key={s} t={p.t} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)}
+    <PieceGlyph key={s} t={p.t} set={setOf(sets, p.c)} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)}
       x={x - size / 2} y={y - size / 2} size={size} faded={p.d} checkers={checkers} />
   )
   if (p.c === upsideDown) return <g key={s} transform={`rotate(180 ${x} ${y})`}>{glyph}</g>
@@ -168,7 +179,7 @@ const Tags = memo(({ mode, v, board, names, turn }: { mode: Mode; v: View; board
       <g key={c} className="tag" transform={`translate(${(from[0] + to[0]) / 2} ${(from[1] + to[1]) / 2}) rotate(${angle})`} pointerEvents="none">
         {on && <rect x={0.04 - wide / 2} y="-0.44" width={wide - 0.08} height="0.88" rx="0.2" fill={fillOf(mode, c)} stroke={lineOf(mode, c) ?? 'var(--outline)'} strokeWidth="0.06" />}
         <text textAnchor="middle" dominantBaseline="central" fontSize={Math.min(TAG.max, (wide - 0.3) / widthOf(text))}
-          fill={on && lineOf(mode, c) ? 'var(--ink)' : 'var(--outline)'}>{text}</text>
+          className={on ? undefined : 'plain'} fill={on && lineOf(mode, c) ? 'var(--ink)' : 'var(--outline)'}>{text}</text>
       </g>
     )
   })
@@ -197,8 +208,10 @@ function inside(p: Pt[], x: number, y: number): boolean {
 
 export function Board({
   mode, board, viewer, selected, targets = [], last, checked = [], promoFor = null, premove = null, canDrag, onSquare, onDragStart, onDrop,
-  onCancel, label, arrows = [], upsideDown = null, checkers = false, names, turn = null, trail = [], spot = null,
+  onCancel, label, arrows = [], upsideDown = null, checkers = false, names, turn = null, trail = [], spot = null, sets: given, skin,
 }: Props) {
+  const own = useTheme()
+  const sets = given ?? own.pieces
   const svg = useRef<SVGSVGElement>(null)
   const press = useRef<{ s: number; x: number; y: number; at: Pt; dragging: boolean; touch: boolean } | null>(null)
   const [drag, setDrag] = useState<{ s: number; x: number; y: number; touch: boolean; off: boolean } | null>(null)
@@ -314,6 +327,7 @@ export function Board({
     <svg
       ref={svg}
       className="board"
+      data-board={skin}
       viewBox={`0 0 ${v.width} ${v.height}`}
       role="img"
       aria-label={label ?? 'Chess board'}
@@ -327,7 +341,7 @@ export function Board({
         onCancel?.()
       }}
     >
-      <Squares v={v} />
+      <Squares v={v} skin={skin ?? own.board} />
       {promoFor !== null && zone.length > 0 && (
         <g className="promo-row" pointerEvents="none">
           <title>Your pawns promote here</title>
@@ -368,7 +382,7 @@ export function Board({
         <polygon key={'w' + t} className="twin" points={shrink(v.poly[t], v.center[t], 0.86)} fill="none" stroke="var(--select)" strokeWidth="0.05"
           strokeDasharray="0.14 0.1" opacity="0.55" pointerEvents="none" />
       ))}
-      <Pieces mode={mode} v={v} board={board} lifted={drag?.s ?? null} upsideDown={upsideDown} checkers={checkers} spot={spot} />
+      <Pieces mode={mode} v={v} board={board} sets={sets} lifted={drag?.s ?? null} upsideDown={upsideDown} checkers={checkers} spot={spot} />
       {[...targetSet.keys()].map(s => {
         const [x, y] = v.center[s]
         const size = piece(s)
@@ -390,9 +404,9 @@ export function Board({
       )}
       {drag && board[drag.s] && (drag.touch
         // Under a finger, the piece is drawn bigger and above it, where you can see it.
-        ? <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
+        ? <PieceGlyph t={board[drag.s]!.t} set={setOf(sets, board[drag.s]!.c)} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
             x={drag.x - 0.8 * piece(drag.s)} y={drag.y - 2.1 * piece(drag.s)} size={1.6 * piece(drag.s)} checkers={checkers} />
-        : <PieceGlyph t={board[drag.s]!.t} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
+        : <PieceGlyph t={board[drag.s]!.t} set={setOf(sets, board[drag.s]!.c)} fill={fillOf(mode, board[drag.s]!.c)} line={lineOf(mode, board[drag.s]!.c)}
             x={drag.x - 0.5} y={drag.y - 0.6} checkers={checkers} />
       )}
       <defs>

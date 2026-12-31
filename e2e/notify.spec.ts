@@ -1,6 +1,6 @@
 import { type BrowserContext, type Locator, type Page, expect, test } from '@playwright/test'
 import type { PushSub } from '../src/protocol.ts'
-import { caller, device, host, newRoom, play, slowLine } from './helpers.ts'
+import { caller, device, host, newRoom, play, setVisible, slowLine } from './helpers.ts'
 
 test.describe.configure({ mode: 'parallel' })
 
@@ -44,12 +44,6 @@ async function subscribeAs(page: Page, sub: PushSub) {
 
 /** What the page has on the screen, by their titles and tags. */
 const notes = (page: Page) => page.evaluate(() => (window as unknown as { notes: Note[] }).notes.map(n => [n.title, n.tag]))
-
-/** Puts the page in the background, or back on screen. */
-const setVisible = (page: Page, on: boolean) => page.evaluate(visible => {
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (visible ? 'visible' : 'hidden') })
-  document.dispatchEvent(new Event('visibilitychange'))
-}, on)
 
 const box = (page: Page) => page.getByRole('checkbox', { name: 'Send a notification to this device' })
 /** Flips a notification switch, and waits until that's done: it shows the change at once. */

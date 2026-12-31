@@ -2,11 +2,13 @@
 // profile, your account settings.
 import { useEffect, useState } from 'react'
 import { PROVISIONAL_GAMES, START_RATING, sided } from '../engine/index.ts'
+import { progress } from '../levels.ts'
 import type { GameSummary, Profile as ProfileData } from '../protocol.ts'
 import { AccountButton } from './Account.tsx'
 import { NotifySwitch } from './AlertCard.tsx'
 import { changePassword, deleteAccount, loadProfile, problem, signOut, useAccount } from './account.ts'
 import { MODE_TITLE, dateText, opponents, signedChange } from './layout.ts'
+import { LevelsLink } from './LevelParts.tsx'
 import { navigate } from './nav.ts'
 import { RatingGraph } from './RatingGraph.tsx'
 import { clockShort } from './time.ts'
@@ -24,6 +26,12 @@ export function Header({ title }: { title: string }) {
   )
 }
 
+/** The profile as it is now, with the older games that were opened before. */
+function withOlder(now: ProfileData, was: ProfileData | null): ProfileData {
+  const last = was ? was.games.findIndex(g => g.id === now.games.at(-1)?.id) : -1
+  return was && last >= 0 ? { ...now, games: [...now.games, ...was.games.slice(last + 1)], more: was.more } : now
+}
+
 export default function Profile({ name }: { name: string }) {
   const me = useAccount(s => s.me)
   const [data, setData] = useState<ProfileData | null>(null)
@@ -38,12 +46,27 @@ export default function Profile({ name }: { name: string }) {
     }
   }, [name])
 
+  const mine = !!me && me.name.toLowerCase() === data?.name.toLowerCase()
+  // They've won a game since, in another tab or on another device: that belongs here too.
+  const xp = mine ? me.xp : 0
+  const behind = !!data && data.xp < xp
+  useEffect(() => {
+    if (!behind) return
+    let live = true
+    loadProfile(name).then(p => live && setData(d => withOlder(p, d)), () => {})
+    return () => {
+      live = false
+    }
+  }, [name, behind, xp])
+
   const more = async () => {
-    if (!data) return
+    const last = data?.games.at(-1)
+    if (!last) return
     setLoading(true)
     try {
-      const next = await loadProfile(data.name, data.games.at(-1)?.ended)
-      setData({ ...data, games: [...data.games, ...next.games], more: next.more })
+      const next = await loadProfile(name, last.ended)
+      // By now there may be new ones above, but these still go below the last one.
+      setData(d => (d?.games.at(-1)?.id === last.id ? { ...d, games: [...d.games, ...next.games], more: next.more } : d))
     } catch (e) {
       setError((e as Error).message)
     }
@@ -67,13 +90,12 @@ export default function Profile({ name }: { name: string }) {
     )
   }
 
-  const mine = me?.name.toLowerCase() === data.name.toLowerCase()
   return (
     <main className="room profile">
       <Header title="Player" />
       <div className="narrow">
         <h1>{data.name}</h1>
-        <p className="muted">Playing since {dateText(data.created)}</p>
+        <p className="muted"><LevelsLink>Level {progress(data.xp).level}</LevelsLink> · Playing since {dateText(data.created)}</p>
 
         <Ratings data={data} mine={mine} />
 

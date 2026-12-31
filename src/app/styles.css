@@ -1,5 +1,5 @@
-/* One palette in both themes: a game table at night. */
-:root {
+/* One palette in both themes: a game table at night. The boards unlocked with levels change its colors: see boards.css. */
+:root, [data-board='classic'] {
   color-scheme: dark;
   --bg: #241c2c;
   --bg2: #30263a;

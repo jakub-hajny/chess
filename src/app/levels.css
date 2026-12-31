@@ -1,0 +1,124 @@
+/* Levels: the player's level wherever it's shown, samples of what it unlocks, and the page about it all. */
+.level-ring {
+  position: relative; display: inline-grid; place-items: center; flex: none; width: var(--size); height: var(--size); border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--full) * 1turn), var(--line) 0);
+}
+.level-ring::before { content: ''; position: absolute; inset: 9%; border-radius: 50%; background: var(--bg2); }
+.level-ring b {
+  position: relative; font: 700 calc(var(--size) * 0.36) / 1 Unbounded, Inter, sans-serif; letter-spacing: -0.03em; color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.xp-bar { height: 10px; border-radius: 5px; background: var(--well); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); }
+.xp-bar i { display: block; height: 100%; width: calc(var(--to) * 100%); border-radius: 5px; background: var(--accent); }
+.sample { display: block; width: 100%; border-radius: 8px; }
+/* A card that keeps its place until it's known what goes in it. */
+.unknown { visibility: hidden; }
+
+/* The corner of the header. */
+.account-slot.mine { display: inline-flex; align-items: center; gap: 6px; }
+.level-link { display: grid; place-items: center; padding: 4px; border-radius: 50%; text-decoration: none; }
+.level-link:hover .level-ring::before { background: var(--line); }
+/* On a phone the bar has room for the name alone. */
+@media (max-width: 520px) { .bar .level-link { display: none; } }
+
+/* On the home page. */
+.level-card { grid-template-columns: auto minmax(0, 1fr) 96px; align-items: center; gap: 14px; padding: 12px 14px; color: var(--ink); text-decoration: none; border: 1.5px solid transparent; }
+.level-card:not(:has(.level-ring)) { grid-template-columns: minmax(0, 1fr) 96px; }
+.level-card:hover { border-color: var(--accent); }
+.level-card-text { display: grid; gap: 2px; }
+
+/* What a win has brought, beside the board. */
+.xp-line { display: flex; align-items: center; gap: 12px; }
+.xp-line > div { display: grid; gap: 1px; }
+.xp-line strong { font: 600 18px/1.2 Unbounded, Inter, sans-serif; }
+.level-up { border: 1.5px solid var(--accent); }
+.level-up .link { justify-self: start; padding: 4px 0; }
+.unlocked { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.unlocked > span { display: grid; line-height: 1.3; }
+.unlocked .secondary[aria-disabled='true'] { cursor: default; opacity: 0.5; border-color: var(--line); }
+/* At the bottom of the screen, while that's out of sight. */
+.level-pointer {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px;
+  width: max-content; max-width: calc(100% - 32px); padding: 12px 16px; border: 1.5px solid var(--accent); border-radius: 14px;
+  background: var(--bg2); color: var(--ink); text-align: start; line-height: 1.35; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+.level-pointer .see { flex: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+/* An error message goes above it. */
+:root:has(.level-pointer) .toast { bottom: 120px; }
+
+/* In a room: the pieces and boards there are to pick from. */
+.looks > :not(summary) { margin-top: 10px; }
+.looks [role='radiogroup'] { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 6px; }
+.looks [role='radio'] { padding: 3px; border: 2px solid transparent; border-radius: 10px; background: none; }
+.looks [role='radio']:hover { border-color: var(--line); }
+.looks [role='radio'][aria-checked='true'] { border-color: var(--accent); }
+.looks .check, .rewards .check { font-size: 14px; }
+
+/* /levels */
+.levels-page { max-width: 1240px; margin: 0 auto; padding: 4px 16px 40px; display: grid; gap: 18px; }
+.levels h1 { font-size: 30px; font-weight: 600; }
+.progress-card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px 20px; padding: 18px; }
+.progress-text { display: grid; gap: 10px; }
+.progress-text strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.next-reward { grid-column: 1 / -1; display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 12px; }
+.table-top {
+  width: 100%; margin-inline: auto; padding: 5%; background: var(--bg) var(--backdrop, none); border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line);
+}
+.table-top .board { height: auto; border-radius: 2px; }
+.table-top .sample { display: none; }
+.tryout-board { display: grid; gap: 10px; align-content: start; }
+.tryout-text { display: grid; gap: 2px; min-height: 3.4em; align-content: start; }
+/* As much room for a finger as the other buttons have, without taking it from the text. */
+.tryout-text .link { padding: 10px 8px; margin: -10px -8px; }
+.profile h1 + .muted a { display: inline-block; padding: 9px 8px; margin: -9px -8px; }
+.rewards { display: grid; gap: 18px; align-content: start; }
+.tiles { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; }
+.tile {
+  display: grid; gap: 6px; width: 100%; height: 100%; align-content: start; padding: 8px 8px 10px; border: 2px solid transparent; border-radius: 14px; background: var(--bg2);
+  text-align: start; line-height: 1.3;
+}
+.tile:hover { border-color: var(--line); }
+.tile[aria-pressed='true'] { border-color: var(--accent); }
+.tile strong { font-size: 14px; font-weight: 600; }
+.tile-state { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--accent); }
+.tile.locked { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line); }
+.tile.locked .sample { opacity: 0.72; }
+.tile.locked:hover .sample, .tile.locked[aria-pressed='true'] .sample { opacity: 1; }
+.tile.locked .tile-state { color: var(--muted); }
+.how-levels { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; font-size: 15px; color: var(--muted); }
+@media (min-width: 620px) {
+  .progress-card:has(.next-reward) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .next-reward { grid-column: auto; grid-template-columns: 132px; gap: 6px; justify-items: center; text-align: center; }
+}
+@media (min-width: 900px) {
+  .levels-page { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; }
+  .levels-page > .card { grid-column: 1 / -1; }
+  .tryout-board { position: sticky; top: 16px; }
+  /* It's a square, so this keeps it from getting taller than the window. */
+  .table-top { max-width: calc(100dvh - 120px); }
+}
+/* On a phone the board to try things on stays in sight above the rewards, six pieces of each color wide. */
+@media (max-width: 899px) {
+  .tryout-board { position: sticky; top: 0; z-index: 1; margin-inline: -16px; padding: 10px 16px; background: var(--bg); box-shadow: 0 8px 16px -8px rgba(0, 0, 0, 0.5); }
+  .table-top { max-width: 420px; padding: 0; box-shadow: none; }
+  /* Going back up with the keyboard, a reward stops below it rather than behind it. */
+  .tile { scroll-margin-top: calc(min(420px, 100vw - 32px) / 3 + 80px); }
+  .table-top .board { display: none; }
+  .table-top .sample { display: block; }
+  .tryout-text { min-height: 0; font-size: 15px; }
+}
+/* A phone on its side has no height to spare for it, but there's room beside the rewards. */
+@media (max-width: 899px) and (max-height: 499px) { .tryout-board { position: static; } }
+@media (min-width: 540px) and (max-width: 899px) and (max-height: 499px) {
+  .levels-page { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; }
+  .levels-page > .card { grid-column: 1 / -1; }
+  .tryout-board { position: sticky; top: 12px; margin-inline: 0; padding: 0; background: none; box-shadow: none; }
+  .tile { scroll-margin-top: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xp-bar .grows { animation: grow 0.9s 0.2s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+  @keyframes grow { from { width: calc(var(--from) * 100%); } }
+  .tile, .level-card { transition: border-color 0.15s; }
+  .level-pointer { animation: rise 0.3s; }
+  @keyframes rise { from { opacity: 0; translate: 0 12px; } }
+}

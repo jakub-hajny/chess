@@ -1,11 +1,14 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type Board as BoardT, type Color, type Mode, type Move, type Pt, forTen, geometry } from '../engine/index.ts'
+import type { PiecesId } from '../levels.ts'
 import { Board, LongBoard } from './Board.tsx'
 import type { BoardView } from './boardView.ts'
 import { arrowShape, shrink } from './draw.ts'
 import { BOARD3D_LABEL } from './layout.ts'
 import { accentOf, fillOf, lineOf } from './colors.ts'
+import { setOf } from './looks.ts'
 import { PieceGlyph } from './pieces.tsx'
+import { useTheme } from './theme.ts'
 import { type Cam, DEFAULT_CAM, PIECE_BOX, PIECE_TOP, clampTilt, clampZoom, floorOf, isDefault, sceneOf, viewBoxOf, wrapSpin } from './view3d.ts'
 
 interface Props {
@@ -26,6 +29,8 @@ interface Props {
   onDrop?: (from: number, to: number) => void
   label?: string
   arrows?: { from: number; to: number; color: string }[]
+  /** Whose pieces are from which set, by color. Without it, they're all from the player's own. */
+  sets?: PiecesId[]
   /** The view, when the page keeps it: otherwise the board keeps its own. */
   cam?: Cam
   onCam?: (cam: Cam) => void
@@ -44,8 +49,10 @@ const TILT_RATE = 0.25
  */
 export function Board3D({
   mode, board, viewer, selected = null, targets = [], last, checked = [], promoFor = null, premove = null, onCancel, canDrag,
-  onSquare, onDragStart, onDrop, label, arrows = [], cam: shownCam, onCam,
+  onSquare, onDragStart, onDrop, label, arrows = [], sets: given, cam: shownCam, onCam,
 }: Props) {
+  const own = useTheme(s => s.pieces)
+  const sets = given ?? own
   const G = geometry(mode)
   const svg = useRef<SVGSVGElement>(null)
   const [ownCam, setOwnCam] = useState(DEFAULT_CAM)
@@ -271,7 +278,7 @@ export function Board3D({
       const top = y - PIECE_TOP * size
       out.push(
         <g key={`q${s}`} className="piece3d">
-          <PieceGlyph t={p.t} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)} x={x - size / 2} y={top}
+          <PieceGlyph t={p.t} set={setOf(sets, p.c)} fill={p.d ? 'var(--dead)' : fillOf(mode, p.c)} line={p.d ? undefined : lineOf(mode, p.c)} x={x - size / 2} y={top}
             size={size} faded={p.d} />
           <rect data-hit={s} x={x - 0.3 * size} y={top + 0.06 * size} width={0.6 * size} height={0.84 * size} fill="transparent" />
         </g>,
@@ -334,7 +341,7 @@ export function Board3D({
       {drag && board[drag.s] && (() => {
         const p = board[drag.s]!
         const size = (drag.touch ? 1.7 : 1.15) * k(drag.s)
-        return <PieceGlyph t={p.t} fill={fillOf(mode, p.c)} line={lineOf(mode, p.c)} x={drag.at[0] - size / 2}
+        return <PieceGlyph t={p.t} set={setOf(sets, p.c)} fill={fillOf(mode, p.c)} line={lineOf(mode, p.c)} x={drag.at[0] - size / 2}
           y={drag.at[1] - (drag.touch ? 1.9 : 0.75) * size} size={size} />
       })()}
     </svg>
@@ -345,7 +352,7 @@ export function Board3D({
 export function BoardOf({ d3, cam, onCam, ...props }: React.ComponentProps<typeof Board> & { d3: boolean; cam: Cam; onCam: (c: Cam) => void }) {
   if (forTen(props.mode)) return <LongBoard {...props} />
   if (!d3) return <Board {...props} />
-  const { upsideDown: _u, checkers: _c, label: _l, names: _n, turn: _t, trail: _r, spot: _s, ...rest } = props
+  const { upsideDown: _u, checkers: _c, label: _l, names: _n, turn: _t, trail: _r, spot: _s, skin: _k, ...rest } = props
   return <Board3D {...rest} label={BOARD3D_LABEL} cam={cam} onCam={onCam} />
 }
 

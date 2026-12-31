@@ -14,6 +14,7 @@ import { HistoryNav, MoveTable } from './History.tsx'
 import { BOARD_LABEL } from './layout.ts'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
+import { useTheme } from './theme.ts'
 import { clockLong } from './time.ts'
 
 const KEY = 'crossboard:local'
@@ -126,6 +127,7 @@ function Setup({ setup, onStart }: { setup: LocalSetup; onStart: (s: LocalSetup)
 }
 
 function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt: React.Dispatch<React.SetStateAction<LocalState>> }) {
+  const set = useTheme(s => s.pieces)
   const { setup, game, pausedAt } = st
   const name = (c: Color) => setup.names[c as 0 | 1].trim() || colorName('duel', c)
   const timed = !!game.clock
@@ -269,7 +271,7 @@ function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt:
                 <div>
                   {PROMOS.map(p => (
                     <button key={p} aria-label={p} onClick={() => play(promo.from, promo.to, p)}>
-                      <PieceIcon t={p} fill={fillOf('duel', game.turn)} line={lineOf('duel', game.turn)} size={48} />
+                      <PieceIcon t={p} set={set} fill={fillOf('duel', game.turn)} line={lineOf('duel', game.turn)} size={48} />
                     </button>
                   ))}
                 </div>

@@ -6,7 +6,8 @@
 // "key". The server keeps only SHA-256 of a random salt and that key, so a
 // leaked database is as slow to crack as one hashed slowly on the server,
 // while the server stays within its CPU allowance.
-import { type Color, type GameState, RATING_FLOOR, type Rated, type Result, START_RATING, colorsOf, isMode, rate } from '../src/engine/index.ts'
+import { type Color, type GameState, RATING_FLOOR, type Rated, type Result, START_RATING, colorsOf, isCheckers, isMode, rate } from '../src/engine/index.ts'
+import { CLASSIC, type PiecesId, isBoard, isPieces, levelOf, progress, themeOf, winXp } from '../src/levels.ts'
 import {
   ACCOUNT_NAME_RE, GAME_ID_RE, type GameSummary, KEY_RE, type LeaderboardEntry, type Level, type Me, type Profile, type PushSub, type SavedGame,
   type SavedPlayer,
@@ -30,6 +31,8 @@ export interface User {
   name: string
   /** They have notifications turned on, on this device or another. */
   reachable: boolean
+  /** The pieces they've picked. */
+  pieces: PiecesId
 }
 
 // --- small helpers ---
@@ -90,10 +93,10 @@ const bearer = (req: Request) => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers
 export async function userOf(env: Env, token: unknown): Promise<User | null> {
   if (typeof token !== 'string' || !KEY_RE.test(token)) return null
   const row = await env.DB.prepare(
-    `SELECT u.id, u.name, EXISTS (SELECT 1 FROM sessions d WHERE d.user_id = u.id AND d.push IS NOT NULL AND d.expires > ?2) AS reachable
+    `SELECT u.id, u.name, u.pieces, EXISTS (SELECT 1 FROM sessions d WHERE d.user_id = u.id AND d.push IS NOT NULL AND d.expires > ?2) AS reachable
      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1 AND s.expires > ?2`,
-  ).bind(await sha256(token), Date.now()).first<{ id: string; name: string; reachable: number }>()
-  return row && { id: row.id, name: row.name, reachable: row.reachable === 1 }
+  ).bind(await sha256(token), Date.now()).first<{ id: string; name: string; pieces: string | null; reachable: number }>()
+  return row && { id: row.id, name: row.name, reachable: row.reachable === 1, pieces: themeOf(row).pieces }
 }
 
 async function signedIn(req: Request, env: Env): Promise<User> {
@@ -108,6 +111,28 @@ async function newSession(env: Env, userId: string): Promise<{ token: string; st
   const stmt = env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created, expires) VALUES (?, ?, ?, ?)')
     .bind(await sha256(token), userId, now, now + SESSION_MS)
   return { token, stmt }
+}
+
+// --- levels ---
+
+interface ThemeRow {
+  pieces?: string | null
+  board?: string | null
+}
+
+/** An account as its owner's page gets it. */
+const meOf = (row: ThemeRow & { name: string; created: number; xp: number }): Me => ({ name: row.name, created: row.created, xp: row.xp, ...themeOf(row) })
+
+/** Changes a player's pieces, board or both, if their level has unlocked them. */
+async function pickTheme(env: Env, user: User, { pieces, board }: Record<string, unknown>) {
+  if ((pieces !== undefined && !isPieces(pieces)) || (board !== undefined && !isBoard(board))) throw new ApiError(400, 'Bad request.')
+  const row = await env.DB.prepare('SELECT xp FROM users WHERE id = ?').bind(user.id).first<{ xp: number }>()
+  const { level } = progress(row?.xp ?? 0)
+  const needs = [pieces ? levelOf('pieces', pieces) : 1, board ? levelOf('board', board) : 1]
+  if (needs[0] > level) throw new ApiError(403, `Those pieces unlock at level ${needs[0]}.`)
+  if (needs[1] > level) throw new ApiError(403, `That board unlocks at level ${needs[1]}.`)
+  await env.DB.prepare('UPDATE users SET pieces = COALESCE(?1, pieces), board = COALESCE(?2, board) WHERE id = ?3')
+    .bind(pieces ?? null, board ?? null, user.id).run()
 }
 
 // --- notifications ---
@@ -126,13 +151,14 @@ export async function forgetDevice(env: Env, userId: string, sub: PushSub) {
 
 // --- passwords ---
 
-interface UserRow {
+interface UserRow extends ThemeRow {
   id: string
   name: string
   name_key: string
   pass_hash: string
   pass_salt: string
   created: number
+  xp: number
 }
 
 /**
@@ -181,10 +207,11 @@ export interface SeatRecord {
   bot?: Level
 }
 
-/** A signed-in player's rating, and how many rated games they've played. */
-export async function ratingOf(env: Env, userId: string): Promise<Rated | null> {
-  const row = await env.DB.prepare('SELECT rating, rated_games FROM users WHERE id = ?').bind(userId).first<{ rating: number; rated_games: number }>()
-  return row && { rating: row.rating, games: row.rated_games }
+/** A signed-in player's rating, how many rated games they've played, and the pieces they've picked. */
+export async function playerOf(env: Env, userId: string): Promise<(Rated & { pieces: PiecesId }) | null> {
+  const row = await env.DB.prepare('SELECT rating, rated_games, pieces FROM users WHERE id = ?').bind(userId)
+    .first<{ rating: number; rated_games: number; pieces: string | null }>()
+  return row && { rating: row.rating, games: row.rated_games, pieces: themeOf(row).pieces }
 }
 
 /** A finished game as it goes into the database. Its id is given to it once, so saving it twice can't count it twice. */
@@ -196,21 +223,50 @@ export interface FinishedGame {
   rated: boolean
 }
 
+/** What a finished game has changed, by color, each as it was before and after: the ratings, if it was rated, and the winners' experience. */
+export interface Changes {
+  ratings: [number, number][] | null
+  xp: ([number, number] | null)[]
+}
+
 /**
  * Saves a finished game with at least one signed-in player, and lists it on
- * their profiles. A rated game also moves every player's rating, in the same
- * batch, so the game and the ratings are saved together or not at all. Gives,
- * for a rated game, each player's rating before and after.
+ * their profiles. A rated game also moves every player's rating, and a win
+ * against other people earns the winners experience, in the same batch, so it's
+ * all saved together or not at all.
  */
-export async function saveGame(env: Env, { id, game: g, ended, seats, rated }: FinishedGame): Promise<[number, number][] | null> {
-  // Already there: an earlier try worked, and only its answer was lost.
-  const before = await env.DB.prepare('SELECT players FROM games WHERE id = ?').bind(id).first<{ players: string }>()
-  if (before) {
-    const rows = JSON.parse(before.players) as PlayerRow[]
-    return rated && rows.every(p => p.rating) ? rows.map(p => p.rating!) : null
-  }
+export async function saveGame(env: Env, { id, game: g, ended, seats, rated }: FinishedGame): Promise<Changes> {
   const colors = colorsOf(g.mode)
   const users = colors.map(c => seats[c]?.user)
+  const winners = g.result?.winners ?? []
+  const gain = winXp(g, c => !!seats[c]?.bot)
+  const earning = gain ? winners.filter(c => users[c]) : []
+  /** By color, given the experience that the winners' accounts have now. */
+  const xpOf = (rows: { id: string; xp: number }[]): Changes['xp'] => colors.map(c => {
+    const now = earning.includes(c) && rows.find(r => r.id === users[c])
+    return now ? [now.xp - gain, now.xp] : null
+  })
+
+  // Already there: an earlier try worked, and only its answer was lost.
+  const [before, counted] = await env.DB.batch([
+    env.DB.prepare('SELECT players FROM games WHERE id = ?').bind(id),
+    env.DB.prepare('SELECT u.id, u.xp FROM xp_gains x JOIN users u ON u.id = x.user_id WHERE x.game_id = ?').bind(id),
+  ]) as [D1Result<{ players: string }>, D1Result<{ id: string; xp: number }>]
+  if (before.results.length || counted.results.length) {
+    const rows = before.results.length ? (JSON.parse(before.results[0].players) as PlayerRow[]) : []
+    return { ratings: rated && rows.length && rows.every(p => p.rating) ? rows.map(p => p.rating!) : null, xp: xpOf(counted.results) }
+  }
+
+  const addXp = earning.flatMap(c => [
+    // Unless they've deleted the account since.
+    env.DB.prepare('INSERT INTO xp_gains (game_id, user_id, xp) SELECT ?, id, ? FROM users WHERE id = ?').bind(id, gain, users[c]),
+    env.DB.prepare('UPDATE users SET xp = xp + ? WHERE id = ? RETURNING id, xp').bind(gain, users[c]),
+  ])
+  const save = async (stmts: D1PreparedStatement[]) =>
+    xpOf(stmts.length ? (await env.DB.batch<{ id: string; xp: number }>(stmts)).flatMap(r => r.results) : [])
+  // Checkers games aren't kept: they're unrated, and the analysis is for chess. A win counts all the same.
+  if (isCheckers(g)) return { ratings: null, xp: await save(addXp) }
+
   let ratings: [number, number][] | null = null
   if (rated && users.every(u => u)) {
     // Ratings as they are now, as the players may have finished other games meanwhile.
@@ -225,8 +281,7 @@ export async function saveGame(env: Env, { id, game: g, ended, seats, rated }: F
     if (!s?.user) return { name: s?.name ?? '' }
     return ratings ? { name: s.name, user: s.user, rating: ratings[c] } : { name: s.name, user: s.user }
   })
-  const winners = g.result?.winners ?? []
-  await env.DB.batch([
+  const xp = await save([
     env.DB.prepare('INSERT INTO games (id, mode, ended, clock, players, result, record) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(id, g.mode, ended, g.clock ? JSON.stringify(g.clock) : null, JSON.stringify(players), JSON.stringify(g.result), JSON.stringify(g)),
     ...players.flatMap((p, c) => (p.user
@@ -238,32 +293,36 @@ export async function saveGame(env: Env, { id, game: g, ended, seats, rated }: F
       `UPDATE users SET rating = MAX(?2, rating + ?1), peak = MAX(peak, rating + ?1), rated_games = rated_games + 1,
        wins = wins + ?3, draws = draws + ?4, losses = losses + ?5 WHERE id = ?6`,
     ).bind(after - before, RATING_FLOOR, +winners.includes(c as Color), +!winners.length, +(!!winners.length && !winners.includes(c as Color)), users[c])),
+    ...addXp,
   ])
-  return ratings
+  return { ratings, xp }
 }
 
 /** Players as shown: an account deleted since then shows as "Deleted player". */
 async function showPlayers(env: Env, rows: PlayerRow[][]): Promise<SavedPlayer[][]> {
   const ids = [...new Set(rows.flat().flatMap(p => (p.user ? [p.user] : [])))]
-  const alive = new Set<string>()
+  const alive = new Map<string, PiecesId | null>()
   if (ids.length) {
     // Sent as one list: a query takes at most 100 values, and a page of games for ten can have more players than that.
-    const found = await env.DB.prepare('SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all<{ id: string }>()
-    for (const r of found.results) alive.add(r.id)
+    const found = await env.DB.prepare('SELECT id, pieces FROM users WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(JSON.stringify(ids)).all<{ id: string; pieces: PiecesId | null }>()
+    for (const r of found.results) alive.set(r.id, r.pieces)
   }
   return rows.map(ps => ps.map(p => {
     if (p.bot) return { name: p.name, bot: p.bot }
     if (!p.user) return { name: p.name }
     const rating = p.rating ? { rating: p.rating } : {}
-    return alive.has(p.user) ? { name: p.name, account: true, ...rating } : { name: 'Deleted player', deleted: true, ...rating }
+    if (!alive.has(p.user)) return { name: 'Deleted player', deleted: true, ...rating }
+    const pieces = alive.get(p.user)
+    return { name: p.name, account: true, ...rating, ...(pieces ? { pieces } : {}) }
   }))
 }
 
 async function profile(env: Env, name: string, before: number): Promise<Profile> {
   const user = await env.DB.prepare(
-    'SELECT id, name, created, rating, peak, rated_games, wins, draws, losses FROM users WHERE name_key = ?',
+    'SELECT id, name, created, xp, rating, peak, rated_games, wins, draws, losses FROM users WHERE name_key = ?',
   ).bind(name.toLowerCase()).first<{
-    id: string; name: string; created: number; rating: number; peak: number; rated_games: number; wins: number; draws: number; losses: number
+    id: string; name: string; created: number; xp: number; rating: number; peak: number; rated_games: number; wins: number; draws: number; losses: number
   }>()
   if (!user) throw new ApiError(404, 'There’s no player by that name.')
   const history = await env.DB.prepare(
@@ -282,7 +341,7 @@ async function profile(env: Env, name: string, before: number): Promise<Profile>
     }]
     : []))
   return {
-    name: user.name, created: user.created, games, more: rows.results.length > PAGE,
+    name: user.name, created: user.created, xp: user.xp, games, more: rows.results.length > PAGE,
     rating: user.rating, peak: user.peak, rated: user.rated_games, wins: user.wins, draws: user.draws, losses: user.losses,
     history: history.results.reverse(),
   }
@@ -329,7 +388,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
         if (String(e).includes('UNIQUE')) throw new ApiError(409, 'That name is taken.')
         throw e
       }
-      return json({ token, me: { name, created } satisfies Me })
+      return json({ token, me: { name, created, xp: 0, ...CLASSIC } satisfies Me })
     }
 
     if (route === 'POST /auth/login') {
@@ -339,7 +398,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       const user = await checkPassword(env, req, nameOf(b.name), keyOf(b.key))
       const { token, stmt } = await newSession(env, user.id)
       await stmt.run()
-      return json({ token, me: { name: user.name, created: user.created } satisfies Me })
+      return json({ token, me: meOf(user) })
     }
 
     if (route === 'POST /auth/logout') {
@@ -350,8 +409,14 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
 
     if (route === 'GET /me') {
       const user = await signedIn(req, env)
-      const row = await env.DB.prepare('SELECT created FROM users WHERE id = ?').bind(user.id).first<{ created: number }>()
-      return json({ name: user.name, created: row?.created ?? 0 } satisfies Me)
+      const row = await env.DB.prepare('SELECT name, created, xp, pieces, board FROM users WHERE id = ?').bind(user.id).first<UserRow>()
+      if (!row) throw new ApiError(401, 'Sign in first.')
+      return json(meOf(row))
+    }
+
+    if (route === 'POST /me/theme') {
+      await pickTheme(env, await signedIn(req, env), await body(req))
+      return new Response(null, { status: 204 })
     }
 
     // Guests have games on the go too: signing in only adds to the list.
@@ -400,6 +465,7 @@ export async function accounts(req: Request, env: Env, url: URL): Promise<Respon
       await env.DB.batch([
         env.DB.prepare('DELETE FROM game_players WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM player_rooms WHERE user_id = ?').bind(user.id),
+        env.DB.prepare('DELETE FROM xp_gains WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
         env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
       ])

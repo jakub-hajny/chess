@@ -3,6 +3,7 @@
 // the next one.
 import type { Level } from './ai/search.ts'
 import type { Clock, Color, GameState, Mode, Promo, Result, SpawnCosts, Variant } from './engine/index.ts'
+import type { PiecesId, Theme } from './levels.ts'
 
 export type { Level } from './ai/search.ts'
 export const BOT_LEVELS: Level[] = ['easy', 'medium', 'hard']
@@ -28,6 +29,10 @@ export interface SeatView {
   reachable?: boolean
   /** Games won against the others at the board, a draw counting half. Absent until these players have finished one together. */
   points?: number
+  /** The set of pieces a signed-in player has picked, if not the classic one. */
+  pieces?: PiecesId
+  /** Their experience before and after the last game here, if it has brought them some: from when it's saved until the next one starts. */
+  gained?: [number, number]
 }
 
 export interface RoomView {
@@ -107,10 +112,13 @@ export type ClientMsg =
   | { t: 'seen'; news: string }
   /** Where a guest's notifications go. Null if they're off, or go with the account of someone signed in: the server looks there again. */
   | { t: 'notify'; sub: PushSub | null }
+  /** A signed-in player has just picked other pieces: the server looks up which. */
+  | { t: 'pieces' }
 
 export type ServerMsg =
   | { t: 'state'; room: RoomView }
-  | { t: 'you'; seat: Color | null; token: string | null }
+  /** The page's seat, if any. `own`: it's that of whoever is signed in on this page. A browser keeps its seats, so it may be a guest's, or that of someone who was signed in before. */
+  | { t: 'you'; seat: Color | null; token: string | null; own?: true }
   | { t: 'error'; msg: string }
 
 /**
@@ -199,9 +207,11 @@ export const PASSWORD_MIN = 8
 export const KEY_RE = /^[A-Za-z0-9_-]{43}$/
 export const GAME_ID_RE = /^[a-z0-9]{12}$/
 
-export interface Me {
+export interface Me extends Theme {
   name: string
   created: number
+  /** Experience: see levels.ts. */
+  xp: number
 }
 
 /** A player in a saved game, by color. */
@@ -209,6 +219,8 @@ export interface SavedPlayer {
   name: string
   /** Signed in when the game was played, with an account that still exists. */
   account?: boolean
+  /** The pieces they use now, if not the classic ones. */
+  pieces?: PiecesId
   /** Signed in then, and has since deleted the account. */
   deleted?: boolean
   bot?: Level
@@ -240,6 +252,7 @@ export interface RatingStats {
 export interface Profile extends RatingStats {
   name: string
   created: number
+  xp: number
   /** The rating after each rated game, oldest first: up to the last 200. */
   history: { ended: number; rating: number }[]
   games: GameSummary[]

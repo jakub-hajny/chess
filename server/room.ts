@@ -5,12 +5,13 @@ import {
   PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
   forTen, hasCheckers, ratable, scored, spawnPiece, timeLeft,
 } from '../src/engine/index.ts'
+import type { PiecesId } from '../src/levels.ts'
 import {
   AWAY_LIMIT_MS, BOT_NAMES, type ClientMsg, DEFAULT_CLOCK, DEFAULT_SPAWN, type Level, type MyGame, NAME_MAX, PING, PONG, type PushSub, type RoomView,
   type ServerMsg,
   awayLimit, isClock, isLevel, isSpawnCosts, isVariant,
 } from '../src/protocol.ts'
-import { type FinishedGame, type User, devicesOf, forgetDevice, newId, ratingOf, saveGame, userOf } from './accounts.ts'
+import { type FinishedGame, type User, devicesOf, forgetDevice, newId, playerOf, saveGame, userOf } from './accounts.ts'
 import { sha256 } from './hash.ts'
 import type { Env } from './index.ts'
 import { noteRoom } from './myGames.ts'
@@ -29,6 +30,8 @@ interface Seat {
   /** A signed-in player's rating, and their rated games so far. */
   rating?: number
   games?: number
+  /** The pieces they've picked, if not the classic ones. */
+  pieces?: PiecesId
   /** In a rated game's lobby, or once a game is over: ready to start the next one, as things are set now. */
   ready?: true
   /** A guest's browser, if they've turned notifications on in it. A signed-in player's devices are kept with their account... */
@@ -72,7 +75,10 @@ interface Room {
   game: GameState | null
   turnSince: number | null
   touched: number
-  /** The finished game's id: from when it's first due to be saved to the players' profiles, and once it has been. */
+  /**
+   * The finished game's id: from when it's first due to be saved to the players' profiles, and once it has been.
+   * This and what comes of it, below, stay until the next game starts.
+   */
   filed: string | null
   saved: string | null
   /** Finished games still to be saved. Usually none: they wait here only while the database is down. */
@@ -81,6 +87,8 @@ interface Room {
   rated: boolean
   /** Once a rated game is saved: each player's rating before and after it. */
   ratings: [number, number][] | null
+  /** Once a game is saved: the experience before and after it of each player who has earned some, by their account's id. */
+  gains: Record<string, [number, number]>
   /** The signed-in players who have this down among their games on the go, in the database. */
   listed: string[]
 }
@@ -148,6 +156,7 @@ export class GameRoom extends DurableObject<Env> {
       if (room && room.variant === undefined) room.variant = 'chess'
       if (room && room.unsaved === undefined) Object.assign(room, { filed: room.saved, unsaved: [] })
       if (room && room.round === undefined) Object.assign(room, { round: room.game ? 1 : 0, score: null, counted: 0 })
+      if (room && room.gains === undefined) room.gains = {}
       if (room && room.listed === undefined) {
         room.listed = []
         // If a game is over, no one kept track of who has seen how it ended: it's not news any more.
@@ -167,7 +176,7 @@ export class GameRoom extends DurableObject<Env> {
       // Some boards have no checkers.
       code, variant: hasCheckers(mode) ? variant : 'chess', mode, clock: DEFAULT_CLOCK, spawn: DEFAULT_SPAWN, phase: 'lobby',
       round: 0, score: null, counted: 0, seats: new Array<null>(seatsIn(mode)).fill(null), game: null, turnSince: null, touched: Date.now(),
-      filed: null, saved: null, unsaved: [], rated: false, ratings: null, listed: [],
+      filed: null, saved: null, unsaved: [], rated: false, ratings: null, gains: {}, listed: [],
     }
     await this.save()
     return true
@@ -269,8 +278,10 @@ export class GameRoom extends DurableObject<Env> {
 
   /** Seats a connection (or stands it up), keeping who is signed in on it. */
   private place(ws: WebSocket, seat: Color | null, token: string | null) {
-    ws.serializeAttachment({ ...this.tag(ws), seat } satisfies Tag)
-    this.send(ws, { t: 'you', seat, token })
+    const tag = this.tag(ws)
+    ws.serializeAttachment({ ...tag, seat } satisfies Tag)
+    const own = seat !== null && !!tag.user && this.room!.seats[seat]?.user === tag.user.id
+    this.send(ws, { t: 'you', seat, token, ...(own ? { own } : {}) })
   }
 
   /** After any change: keeps the room and tells everyone, then saves a game that has just finished. */
@@ -292,8 +303,6 @@ export class GameRoom extends DurableObject<Env> {
   private file() {
     const r = this.room!
     if (r.phase !== 'playing' || !r.game?.result || r.filed !== null) return
-    // Checkers games aren't kept: they're unrated, and the analysis is for chess.
-    if (isCheckers(r.game)) return
     if (!r.seats.some(s => s?.user)) return
     const seats = r.seats.slice(0, colorsOf(r.game.mode).length)
     r.filed = newId()
@@ -337,10 +346,13 @@ export class GameRoom extends DurableObject<Env> {
       for (let u; (u = r.unsaved.find(x => x.next <= Date.now())); ) {
         any = true
         try {
-          const ratings = await saveGame(this.env, u)
+          const { ratings, xp } = await saveGame(this.env, u)
           r.unsaved.splice(r.unsaved.indexOf(u), 1)
-          // The game may have made way for the lobby meanwhile; the players' ratings count either way.
-          if (r.filed === u.id) Object.assign(r, { saved: u.id, ratings })
+          // The next game may have started meanwhile; the players' ratings count either way.
+          if (r.filed === u.id) {
+            const gains = Object.fromEntries(xp.flatMap((gain, c) => (gain ? [[u.seats[c]!.user!, gain]] : [])))
+            Object.assign(r, { saved: isCheckers(u.game) ? null : u.id, ratings, gains })
+          }
           for (const [c, [, after]] of (ratings ?? []).entries()) {
             const s = r.seats.find(x => x?.user && x.user === u.seats[c]?.user)
             if (s) Object.assign(s, { rating: after, games: (s.games ?? 0) + 1 })
@@ -538,6 +550,12 @@ export class GameRoom extends DurableObject<Env> {
     else delete s.reachable
   }
 
+  /** Notes which pieces a signed-in player has picked. */
+  private dress(s: Seat, pieces: PiecesId) {
+    if (pieces !== 'classic') s.pieces = pieces
+    else delete s.pieces
+  }
+
   /** Whether a player gets a notification when they're needed. */
   private reachable(s: Seat): boolean {
     return !!(s.push || s.reachable)
@@ -575,7 +593,8 @@ export class GameRoom extends DurableObject<Env> {
         const rating = s.user && s.rating !== undefined ? { rating: s.rating, provisional: (s.games ?? 0) < PROVISIONAL_GAMES } : {}
         return {
           name: s.name, online: this.online(i, except), awaySince: s.awaySince, ...(s.user ? { account: true, ...rating } : {}),
-          ...(s.ready ? { ready: true } : {}), ...(this.reachable(s) ? { reachable: true } : {}), ...points,
+          ...(s.ready ? { ready: true } : {}), ...(this.reachable(s) ? { reachable: true } : {}), ...points, ...(s.pieces ? { pieces: s.pieces } : {}),
+          ...(s.user && r.gains[s.user] ? { gained: r.gains[s.user] } : {}),
         }
       }),
       game: r.game,
@@ -584,7 +603,7 @@ export class GameRoom extends DurableObject<Env> {
       watchers: open.filter(ws => this.tag(ws).seat === null).length,
       botRunner: runner,
       saved: r.saved,
-      ...(r.unsaved.some(u => u.id === r.filed && u.tries > 0) ? { unsaved: true } : {}),
+      ...(r.unsaved.some(u => u.id === r.filed && u.tries > 0 && !isCheckers(u.game)) ? { unsaved: true } : {}),
       rated: r.rated,
       ratings: r.ratings,
     }
@@ -782,7 +801,7 @@ export class GameRoom extends DurableObject<Env> {
     if (seats.some(s => !s)) throw new Refused(`All ${seats.length} seats must be taken.`)
     if (seats.every(s => s!.bot)) throw new Refused('At least one person must play.')
     for (const s of r.seats) delete s?.ready
-    Object.assign(r, { phase: 'playing', round: r.round + 1, game: null, filed: null, saved: null, ratings: null })
+    Object.assign(r, { phase: 'playing', round: r.round + 1, game: null, filed: null, saved: null, ratings: null, gains: {} })
     this.setGame(r.variant === 'checkers' ? newCheckers(r.mode, r.clock, Date.now()) : newGame(r.mode, r.clock, Date.now(), r.spawn))
   }
 
@@ -832,7 +851,7 @@ export class GameRoom extends DurableObject<Env> {
         const mine = () => (typeof msg.token === 'string' ? r.seats.findIndex(s => s !== null && s.token === msg.token && !s.bot) : -1)
         // Someone may have taken their seat as a guest, and signed in since: it becomes the account's, unless that has another one here.
         const joins = () => user !== null && mine() >= 0 && !r.seats[mine()]!.user && !r.seats.some(s => s?.user === user.id)
-        const rated = joins() ? await ratingOf(this.env, user!.id).catch(() => null) : null
+        const rated = joins() ? await playerOf(this.env, user!.id).catch(() => null) : null
         if (joins()) Object.assign(r.seats[mine()]!, { user: user!.id, name: user!.name, ...(rated ? { rating: rated.rating, games: rated.games } : {}) })
         if (user) ws.serializeAttachment({ ...this.tag(ws), user } satisfies Tag)
         // Back to this browser's seat, or a signed-in player's seat from any device.
@@ -841,7 +860,10 @@ export class GameRoom extends DurableObject<Env> {
         if (seat >= 0) {
           const s = r.seats[seat]!
           s.awaySince = null
-          if (user && s.user === user.id) this.reach(s, user.reachable)
+          if (user && s.user === user.id) {
+            this.reach(s, user.reachable)
+            this.dress(s, user.pieces)
+          }
           this.place(ws, seat as Color, s.token)
           this.see(ws)
         } else {
@@ -852,7 +874,7 @@ export class GameRoom extends DurableObject<Env> {
       case 'sit': {
         const { user } = this.tag(ws)
         // Looked up before anything else, as other messages can arrive while it's on its way.
-        const rated = user ? await ratingOf(this.env, user.id).catch(() => null) : null
+        const rated = user ? await playerOf(this.env, user.id).catch(() => null) : null
         if (r.phase !== 'lobby') throw new Refused('The game has already started.')
         if (!isSeat(r.mode, msg.seat)) return
         // A signed-in player sits under their account name; a guest under the name they typed.
@@ -873,10 +895,12 @@ export class GameRoom extends DurableObject<Env> {
         if (own >= 0) r.seats[own] = null
         // Someone who already has a seat changes places with the bot.
         if (swap && mine !== null) r.seats[mine] = there
-        r.seats[msg.seat] = {
+        const s: Seat = {
           name, token, awaySince: null, ...(user ? { user: user.id } : {}), ...(rated ? { rating: rated.rating, games: rated.games } : {}),
           ...(old?.push ? { push: old.push } : {}), ...(user?.reachable ? { reachable: true } : {}),
         }
+        if (user) this.dress(s, (rated ?? user).pieces)
+        r.seats[msg.seat] = s
         // Every page that was at a seat they had goes with them. One may be signed out, and there by the seat's token alone.
         for (const other of this.ctx.getWebSockets()) {
           const t = this.tag(other)
@@ -1038,7 +1062,7 @@ export class GameRoom extends DurableObject<Env> {
         this.seated(ws)
         if (r.phase !== 'playing' || !r.game?.result) throw new Refused('The game is still going.')
         for (const s of r.seats) delete s?.ready
-        Object.assign(r, { phase: 'lobby', game: null, turnSince: null, filed: null, saved: null, ratings: null })
+        Object.assign(r, { phase: 'lobby', game: null, turnSince: null })
         break
       }
       case 'rated': {
@@ -1091,6 +1115,14 @@ export class GameRoom extends DurableObject<Env> {
           const tag = this.tag(ws)
           if (tag.user) ws.serializeAttachment({ ...tag, user: { ...tag.user, reachable: devices.length > 0 } } satisfies Tag)
         }
+        break
+      }
+      case 'pieces': {
+        const { user } = this.tag(ws)
+        const player = user ? await playerOf(this.env, user.id).catch(() => null) : null
+        const s = player && r.seats.find(x => x?.user === user!.id)
+        if (!s) return
+        this.dress(s, player.pieces)
         break
       }
       default:

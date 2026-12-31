@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { type Color, type Mode, type Promo, type SpawnCosts, SPAWN_TYPES } from '../engine/index.ts'
+import type { PiecesId } from '../levels.ts'
 import { DEFAULT_SPAWN, SPAWN_MAX } from '../protocol.ts'
 import { fillOf, lineOf } from './colors.ts'
 import { PieceIcon } from './pieces.tsx'
@@ -51,8 +52,8 @@ export function SpawnPicker({ spawn, onChange }: { spawn: SpawnCosts | null; onC
 }
 
 /** In-game: buy a piece with your points, then pick where it goes on the board. */
-export function SpawnShop({ spawn, mode, color, score, canAct, squares, picked, onPick }: {
-  spawn: SpawnCosts; mode: Mode; color: Color; score: number; canAct: boolean; squares: number
+export function SpawnShop({ spawn, mode, color, set, score, canAct, squares, picked, onPick }: {
+  spawn: SpawnCosts; mode: Mode; color: Color; set: PiecesId; score: number; canAct: boolean; squares: number
   picked: Promo | null; onPick: (t: Promo | null) => void
 }) {
   let hint = 'You can buy on your turn.'
@@ -69,7 +70,7 @@ export function SpawnShop({ spawn, mode, color, score, canAct, squares, picked, 
           <button key={t} type="button" className="buy" aria-pressed={picked === t}
             disabled={!canAct || !squares || score < spawn[t]} title={`${NAMES[t]}: ${points(spawn[t])}`} aria-label={`${NAMES[t]}: ${points(spawn[t])}`}
             onClick={() => onPick(picked === t ? null : t)}>
-            <PieceIcon t={t} fill={fillOf(mode, color)} line={lineOf(mode, color)} size={34} />
+            <PieceIcon t={t} set={set} fill={fillOf(mode, color)} line={lineOf(mode, color)} size={34} />
             <span>{spawn[t]}</span>
           </button>
         ))}

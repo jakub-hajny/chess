@@ -26,14 +26,16 @@ export const newName = () => `p${Date.now().toString(36)}${Math.random().toStrin
 export async function caller(code: string, hello: Omit<Extract<ClientMsg, { t: 'hello' }>, 't'> = {}) {
   const ws = new WebSocket(`ws://localhost:${GAME_SERVER}/rooms/${code}/ws`)
   const errors: string[] = []
+  const rooms: RoomView[] = []
   let room: RoomView | null = null
   let seat: Color | null | undefined
   let token: string | null = null
+  let own = false
   ws.onmessage = e => {
     if (e.data === 'pong') return
     const m = JSON.parse(String(e.data)) as ServerMsg
-    if (m.t === 'state') room = m.room
-    else if (m.t === 'you') ({ seat, token } = m)
+    if (m.t === 'state') rooms.push((room = m.room))
+    else if (m.t === 'you') ({ seat, token, own = false } = m)
     else errors.push(m.msg)
   }
   await new Promise(resolve => (ws.onopen = resolve))
@@ -44,8 +46,12 @@ export async function caller(code: string, hello: Omit<Extract<ClientMsg, { t: '
     send,
     errors,
     room: () => room!,
+    /** The room at every step so far. */
+    rooms,
     seat: () => seat!,
     token: () => token!,
+    /** Whether the seat is that of the account they're signed in with. */
+    own: () => own,
     move: (from: string, to: string) => send({ t: 'move', from: parseSquare(from, room!.mode), to: parseSquare(to, room!.mode) }),
     /** Says that what's new has been shown to them, as a page does by itself. */
     seen: () => send({ t: 'seen', news: newsId(needOf(room!, seat!)!) }),
@@ -107,9 +113,19 @@ export async function resign(page: Page) {
   await page.getByRole('button', { name: 'Yes, resign' }).click()
 }
 
-/** Lets a page's connection be slow: `slow(true)` holds up what the server says to it, until `slow(false)`. To be called before the page opens a room. */
+/** Puts the page in the background, or back on screen. */
+export const setVisible = (page: Page, on: boolean) => page.evaluate(visible => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (visible ? 'visible' : 'hidden') })
+  document.dispatchEvent(new Event('visibilitychange'))
+}, on)
+
+/**
+ * Lets a page's connection be slow: `slow(true)` holds up what the server says to it, until `slow(false)`. With a kind of message
+ * too, it only does so from the next one of those on. To be called before the page opens a room.
+ */
 export async function slowLine(page: Page) {
   let held: (() => void)[] | null = null
+  let from: ServerMsg['t'] | undefined
   await page.routeWebSocket(/\/ws$/, ws => {
     const server = ws.connectToServer()
     let open = true
@@ -121,13 +137,15 @@ export async function slowLine(page: Page) {
       const pass = () => {
         if (open) ws.send(m)
       }
+      if (from && String(m).startsWith(`{"t":"${from}"`)) held ??= []
       if (held) held.push(pass)
       else pass()
     })
   })
-  return (slow: boolean) => {
+  return (slow: boolean, kind?: ServerMsg['t']) => {
     const all = held ?? []
-    held = slow ? [] : null
+    held = slow && !kind ? [] : null
+    from = slow ? kind : undefined
     for (const pass of all) pass()
   }
 }
