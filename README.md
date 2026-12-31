@@ -33,10 +33,10 @@ The full rules are on the home page and in `src/app/Rules.tsx`. Every flat board
 
 - **`src/engine/`** is the rules: the board, moves, check, checkmate, scoring and game end, and checkers in `checkers.ts`. It's plain TypeScript with no DOM or network code. The page uses it to show legal moves, and the server uses it to check every move. Nobody can cheat by editing the page.
 - **`server/`** is the game server, a Cloudflare Worker. Each game is one Durable Object that holds the game, checks moves and pushes the new state to everyone over WebSockets. Games are saved after every change, so a refresh or server restart loses nothing. A game deletes itself after 7 days without activity.
-- **`src/app/`** is the React page that's hosted on Vercel.
+- **`src/app/`** is the React page that's hosted on Vercel. It brings its own two fonts, Inter and Unbounded (`src/app/fonts/`), so it never waits for someone else's server to be drawn, and no one else is told who visits. Both are under the SIL Open Font License; the texts are next to them.
 - **`src/protocol.ts`** holds the messages that pass between the page and the server.
 - **`src/ai/`** is the bots and game analysis. The server's free plan allows too little computing time per request for a bot to think there, so bots think in a Web Worker in the browser of a player at the board, and the server checks their moves like anyone else's.
-  - The 1v1 bot is [Stockfish](https://github.com/official-stockfish/Stockfish): the lite, single-threaded build of [Stockfish.js](https://github.com/nmrugg/stockfish.js), unchanged, in `public/stockfish/`. Stockfish is under the GPL v3 (`public/stockfish/COPYING.txt`); the rest of Crossboard is under the MIT licence.
+  - The 1v1 bot is [Stockfish](https://github.com/official-stockfish/Stockfish): the lite, single-threaded build of [Stockfish.js](https://github.com/nmrugg/stockfish.js), unchanged, in `public/stockfish/`. Stockfish is under the GPL v3 (`public/stockfish/COPYING.txt`); Crossboard's own code is under the MIT licence.
   - The other boards use Crossboard's own search in `src/ai/search.ts`. It uses alpha-beta for 4D and 2v2, and best-reply search for free-for-all, 3 players and ten. With ten, it looks only at the replies that take one of the bot's pieces or check its king.
   - Analysis (`src/ai/analyser.ts`, `src/ai/review.ts`) uses Stockfish for 1v1, 14 moves deep in each position, and marks moves by how much they cut the mover's chance of winning. The other boards use the same search as the bots, 0.3 s per position, and mark moves by what they lost against the best move it found.
 
@@ -120,7 +120,7 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, come back to them from the home page, lose their connection, try out accounts and get notifications, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed. With `PORT_SHIFT=1000` they use other ports, for running them in two copies of the project at once.
+`npm test` runs the rules unit tests. `npm run test:e2e` runs Playwright tests that play games in every mode, come back to them from the home page, lose their connection, try out accounts, get notifications and open every page while no other site answers, with a database of their own in `.wrangler/e2e` and a stand-in for the push services (`e2e/pushService.ts`). It needs Google Chrome installed. With `PORT_SHIFT=1000` they use other ports, for running them in two copies of the project at once.
 
 ## Deploy
 

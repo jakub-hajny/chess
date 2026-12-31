@@ -30,7 +30,7 @@
 /* What a win has brought, beside the board. */
 .xp-line { display: flex; align-items: center; gap: 12px; }
 .xp-line > div { display: grid; gap: 1px; }
-.xp-line strong { font: 600 18px/1.2 Unbounded, Inter, sans-serif; }
+.xp-line strong { font: 700 18px/1.2 Unbounded, Inter, sans-serif; }
 .level-up { border: 1.5px solid var(--accent); }
 .level-up .link { justify-self: start; padding: 4px 0; }
 .unlocked { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
@@ -56,7 +56,7 @@
 
 /* /levels */
 .levels-page { max-width: 1240px; margin: 0 auto; padding: 4px 16px 40px; display: grid; gap: 18px; }
-.levels h1 { font-size: 30px; font-weight: 600; }
+.levels h1 { font-size: 30px; }
 .progress-card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px 20px; padding: 18px; }
 .progress-text { display: grid; gap: 10px; }
 .progress-text strong { color: var(--ink); font-variant-numeric: tabular-nums; }

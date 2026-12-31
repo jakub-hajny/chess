@@ -503,7 +503,7 @@ dialog.sign-in p { margin: 0; font-size: 14px; }
 .tabs button { min-height: 40px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-weight: 600; }
 .tabs button[aria-selected='true'] { background: var(--line); color: var(--ink); }
 .narrow { max-width: 720px; width: 100%; margin: 8px auto 32px; padding: 0 16px; display: grid; gap: 14px; box-sizing: border-box; }
-.narrow h1 { font-family: Unbounded, sans-serif; font-weight: 600; font-size: 30px; margin: 8px 0 0; overflow-wrap: anywhere; }
+.narrow h1 { font-family: Unbounded, sans-serif; font-weight: 700; font-size: 30px; margin: 8px 0 0; overflow-wrap: anywhere; }
 .narrow h1 + .muted { margin: 0; }
 .game-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .game-list a {

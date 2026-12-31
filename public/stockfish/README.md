@@ -9,5 +9,5 @@ analysis run them in a Web Worker in the browser.
 - Stockfish: <https://github.com/official-stockfish/Stockfish>
 
 Stockfish is free software under the GNU General Public License v3; see
-`COPYING.txt`. Its source code is at the links above. The rest of Crossboard is
+`COPYING.txt`. Its source code is at the links above. Crossboard's own code is
 under the MIT licence in the repository root.
