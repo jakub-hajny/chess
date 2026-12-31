@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   type Clock, type Color, type GameState, type Promo, PROMOS,
-  agreeEnd, applyMove, colorName, flag, inCheck, kingSquare, legalMovesFrom, newGame, replay, resign,
+  agreeEnd, applyMove, canGive, colorName, flag, giftSize, giveTime, givenTo, inCheck, kingSquare, legalMovesFrom, newGame, replay, resign,
 } from '../engine/index.ts'
 import { DEFAULT_CLOCK, NAME_MAX } from '../protocol.ts'
 import { storeGame } from './analysisStore.ts'
@@ -16,7 +16,8 @@ import { BOARD_LABEL } from './layout.ts'
 import { navigate } from './nav.ts'
 import { PieceIcon } from './pieces.tsx'
 import { useTheme } from './theme.ts'
-import { clockLong } from './time.ts'
+import { amount, clockLong } from './time.ts'
+import { useNow } from './useNow.ts'
 
 const KEY = 'crossboard:local'
 
@@ -223,6 +224,7 @@ function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt:
     else if (!past && game.result?.winners.includes(c)) status = 'Winner'
     else if (toMove && snap.checked.includes(kingSquare(snap.board, c))) status = 'In check'
     else if (toMove && !timed) status = 'To move'
+    else if (!past && givenTo(game, c)) status = `+${amount(givenTo(game, c))}`
     return (
       <div key={c} className={`plate strip${top ? ' top' : ''}${toMove ? ' turn' : ''}${out ? ' out' : ''}${c === upsideDown ? ' upside' : ''}`}
         style={{ '--pc': accentOf('duel', c) } as React.CSSProperties}>
@@ -293,8 +295,8 @@ function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt:
         <aside className="panel">
           <Status game={game} name={name} paused={paused} />
           <Actions
-            game={game} name={name}
-            onEnd={g => setGame(g)}
+            game={game} name={name} pausedAt={pausedAt}
+            onGame={setGame}
             onAnalyse={() => {
               storeGame({ game, names: [name(0), name(1)], seat: null, back: '/local' })
               navigate('/analysis')
@@ -332,15 +334,16 @@ function Status({ game, name, paused }: { game: GameState; name: (c: Color) => s
   )
 }
 
-function Actions({ game, name, onEnd, onAnalyse, onRematch, onNew }: {
+function Actions({ game, name, pausedAt, onGame, onAnalyse, onRematch, onNew }: {
   game: GameState
   name: (c: Color) => string
-  onEnd: (g: GameState) => void
+  pausedAt: number | null
+  onGame: (g: GameState) => void
   onAnalyse: () => void
   onRematch: () => void
   onNew: () => void
 }) {
-  const [ask, setAsk] = useState<'draw' | 'resign' | 'new' | null>(null)
+  const [ask, setAsk] = useState<'draw' | 'give' | 'resign' | 'new' | null>(null)
   if (game.result) {
     return (
       <div className="card actions">
@@ -356,14 +359,19 @@ function Actions({ game, name, onEnd, onAnalyse, onRematch, onNew }: {
         <div className="row">
           <button className="secondary" onClick={() => {
             const t = Date.now()
-            onEnd(agreeEnd(agreeEnd(game, 0, true, t), 1, true, t))
+            onGame(agreeEnd(agreeEnd(game, 0, true, t), 1, true, t))
           }}>Yes, it’s a draw</button>
           <button className="link" onClick={() => setAsk(null)}>Cancel</button>
         </div>
+      ) : ask === 'give' ? (
+        <>
+          <Give game={game} name={name} pausedAt={pausedAt} onGame={onGame} />
+          <button className="link" onClick={() => setAsk(null)}>Done</button>
+        </>
       ) : ask === 'resign' ? (
         <div className="row">
           {([0, 1] as const).map(c => (
-            <button key={c} className="danger" onClick={() => onEnd(resign(game, c, Date.now()))}>{name(c)} resigns</button>
+            <button key={c} className="danger" onClick={() => onGame(resign(game, c, Date.now()))}>{name(c)} resigns</button>
           ))}
           <button className="link" onClick={() => setAsk(null)}>Cancel</button>
         </div>
@@ -376,11 +384,39 @@ function Actions({ game, name, onEnd, onAnalyse, onRematch, onNew }: {
         <>
           <button className="secondary" onClick={() => setAsk('draw')}>Agree a draw…</button>
           <div className="row">
+            {game.clock && <button className="link" onClick={() => setAsk('give')}>Give time…</button>}
             <button className="link" onClick={() => setAsk('resign')}>Resign…</button>
             <button className="link" onClick={() => setAsk('new')}>New game…</button>
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+/** The game after one player gives the other some of their time. If someone's ran out this very moment, it's too late for that. */
+function given(game: GameState, from: Color, to: Color, at: number): GameState {
+  const g = flag(game, at)
+  return canGive(g, from, at) ? giveTime(g, from, to, at) : g
+}
+
+/** Either player gives the other some of their time. Every press gives the same again. */
+function Give({ game, name, pausedAt, onGame }: {
+  game: GameState; name: (c: Color) => string; pausedAt: number | null; onGame: (g: GameState) => void
+}) {
+  const now = useNow(pausedAt === null)
+  const size = giftSize(game.clock!)
+  const can = (from: Color) => canGive(game, from, pausedAt ?? now)
+  return (
+    <div className="give" role="group" aria-label="Give time">
+      <div className="row">
+        {([[0, 1], [1, 0]] as const).map(([from, to]) => (
+          <button key={from} className="secondary" disabled={!can(from)} onClick={() => onGame(given(game, from, to, pausedAt ?? Date.now()))}>
+            {name(from)} gives {name(to)} {amount(size)}
+          </button>
+        ))}
+      </div>
+      {!(can(0) && can(1)) && <p className="muted">It takes at least {amount(2 * size)} on your own clock.</p>}
     </div>
   )
 }

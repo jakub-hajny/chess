@@ -94,6 +94,8 @@ export type ClientMsg =
   | { t: 'move'; from: number; to: number; promo?: Promo; as?: Color; path?: number[] }
   | { t: 'resign' }
   | { t: 'agree'; on: boolean; as?: Color }
+  /** Gives an opponent some of the player's own time. How much goes by the game's clock. */
+  | { t: 'give'; to: Color }
   | { t: 'claim' }
   | { t: 'remove'; seat: Color }
   /** Once a game is over: ready for another with the same players and settings (or, with `on: false`, not after all). It starts once everyone is, with sides swapped. */

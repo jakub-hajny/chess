@@ -14,6 +14,16 @@ export interface Clock {
   inc: number
 }
 
+/** Time a player gave an opponent off their own clock. */
+export interface Gift {
+  from: Color
+  to: Color
+  /** How much (ms): all of it together, if they gave more than once before the other's next move. */
+  ms: number
+  /** Number of moves played when they gave it. */
+  ply: number
+}
+
 /** Pieces a player can spawn with points, and what each costs (games with points only). */
 export type SpawnCosts = Record<Promo, number>
 export const SPAWN_TYPES = PROMOS
@@ -83,6 +93,8 @@ export interface GameState extends Position {
   time: number[]
   /** When the current turn began (ms on the server's clock), or 0 if no one keeps time. */
   since: number
+  /** Time players have given each other of late: see newGifts. Absent until someone does. */
+  gifts?: Gift[]
   /**
    * 1v1: the positions since the last capture or pawn move, for the
    * repetition and 50-move rules; the last is the current one.
@@ -617,6 +629,44 @@ export function flag(g: GameState, at: number): GameState {
   const due = flagAt(g)
   return due !== null && at >= due ? leave(g, g.turn, 'timeout', at) : g
 }
+
+/** Sizes for a gift of time (s). */
+const GIFTS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900]
+/** How much time a player gives at a go (ms): a tenth of what everyone starts with, down to a round figure. */
+export const giftSize = (clock: Clock) => 1000 * (GIFTS.findLast(s => s * 10_000 <= clock.base) ?? GIFTS[0])
+
+/** Who a player could give some of their time to: the opponents still in, if there's a clock. */
+export function receivers(g: GameState, from: Color): Color[] {
+  if (!g.clock || g.result || !g.active[from]) return []
+  return rivals(g, from).filter(c => g.active[c])
+}
+
+/** Whether a player has time to give at a moment: they keep at least as much as they give, so no one gives their game away by mistake. */
+export const canGive = (g: GameState, from: Color, now: number) => !!g.clock && !g.result && timeLeft(g, from, now) >= 2 * giftSize(g.clock)
+
+/** Gives an opponent some of a player's own time, on anyone's turn. Only their clocks change: the turn goes on as it was. */
+export function giveTime(g0: GameState, from: Color, to: Color, at: number): GameState {
+  guard(g0, from)
+  if (!g0.clock) throw new RuleError('This game has no clock.')
+  if (allied(g0.mode, from, to)) throw new RuleError('You can only give time to an opponent.')
+  if (!g0.active[to] || timeLeft(g0, to, at) <= 0) throw new RuleError('They are out of this game.')
+  if (!canGive(g0, from, at)) throw new RuleError('You have too little time left to give any away.')
+  const g = copy(g0)
+  const ms = giftSize(g0.clock)
+  g.time[from] -= ms
+  g.time[to] += ms
+  const news = newGifts(g0)
+  const before = news.find(x => x.from === from && x.to === to)
+  g.gifts = [...news.filter(x => x !== before), { from, to, ms: ms + (before?.ms ?? 0), ply: g.history.length }]
+  return g
+}
+
+/** The gifts of time that are still news: whoever got them hasn't moved since. */
+export const newGifts = (g: GameState): Gift[] =>
+  (g.result ? [] : (g.gifts ?? []).filter(x => g.active[x.to] && x.ply > g.lastMoved[x.to]))
+
+/** How much time a player has been given since their last move (ms). */
+export const givenTo = (g: GameState, c: Color): number => newGifts(g).reduce((ms, x) => ms + (x.to === c ? x.ms : 0), 0)
 
 /** Toggle a player's agreement to end the game now. When everyone still in agrees, it ends. */
 export function agreeEnd(g0: GameState, color: Color, on: boolean, at?: number): GameState {

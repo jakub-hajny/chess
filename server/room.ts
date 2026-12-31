@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { type Need, glanceOf, isFull, modeOf, needOf, newsId } from '../src/alerts.ts'
 import {
   type Clock, type Color, type GameState, type Mode, type SpawnCosts, type Variant, PROMOS, RuleError,
-  PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, isMode, newGame, removePlayer, resign,
+  PROVISIONAL_GAMES, agreeEnd, applyCheckersMove, applyMove, isCheckers, newCheckers, claimEnd, colorsOf, endByScore, flag, flagAt, geometry, giveTime, isMode, newGame, removePlayer, resign,
   forTen, hasCheckers, ratable, scored, spawnPiece, timeLeft,
 } from '../src/engine/index.ts'
 import type { PiecesId } from '../src/levels.ts'
@@ -1024,6 +1024,13 @@ export class GameRoom extends DurableObject<Env> {
       case 'claim':
         this.setGame(claimEnd(this.playing(), this.seated(ws), Date.now()))
         break
+      case 'give': {
+        const g = this.playing()
+        const from = this.seated(ws)
+        if (!isSeat(g.mode, msg.to)) return
+        this.setGame(giveTime(g, from, msg.to, Date.now()))
+        break
+      }
       case 'remove': {
         this.seated(ws)
         if (!isSeat(r.game?.mode ?? r.mode, msg.seat) || !r.seats[msg.seat]) return

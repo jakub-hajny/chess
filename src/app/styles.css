@@ -326,7 +326,12 @@ button.line:hover, .line[aria-pressed='true'] { background: var(--line); }
  */
 .actions, .roster, .line .link { animation: settle 0.5s; }
 @keyframes settle { from, to { pointer-events: none; } }
-.asking:empty { display: none; }
+.asking:empty, .gifts:empty { display: none; }
+/* What's asked for less often, side by side under the button to offer a draw. */
+.more { justify-content: center; column-gap: 24px; }
+/* Giving time: a button for each opponent, as wide as there's room for. A long name goes onto a second line if it has to. */
+.give { display: grid; gap: 8px; }
+.give .secondary { flex: 1 1 auto; width: auto; overflow-wrap: anywhere; }
 /* The running score between the players at the board. */
 .standing { font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .invite { display: grid; grid-template-columns: 1fr auto; gap: 8px; }

@@ -11,6 +11,7 @@ export function Rules({ only }: { only?: Variant }) {
         <h3>Clock and connection</h3>
         <ul>
           <li>With a clock, each player has their own time, which runs only on their turn. Some time controls add a few seconds after each move. Run out and you’re out, just as if you had resigned.</li>
+          <li>You can give an opponent some of your own time, on your turn or theirs: about a tenth of what everyone started with at a go, as long as you keep at least as much yourself. It comes off your clock and goes onto theirs.</li>
           {only !== 'checkers' && <li>In chess, while others move, you can line up your next move (a premove): pick a piece and a square, and it’s played the moment your turn comes, if it’s still allowed. A pawn premoved onto your promotion row becomes a queen. Press Esc or right-click the board to cancel.</li>}
           <li>If a player is disconnected for a minute on their own turn, the others can remove them.</li>
         </ul>

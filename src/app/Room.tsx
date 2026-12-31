@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { headline, modeOf, people, score, who } from '../alerts.ts'
 import {
   type Board as BoardT, type CheckersMove, type Color, type GameState, type Promo, type Snapshot, type Variant, PROMOS,
-  canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, forTen, geometry, inCheck, isCheckers, kingSquare, legalMovesFrom,
+  canClaimEnd, checkersMoves, checkersSetup, colorName, colorsOf, forTen, geometry, givenTo, inCheck, isCheckers, kingSquare, legalMovesFrom,
   premoveTargets, ratable, replay, roundLimit, roundOf, scored, sideName, sided, spawnSquares, squareName, teamOf, twoPlayer,
 } from '../engine/index.ts'
 import type { PiecesId } from '../levels.ts'
@@ -16,6 +16,7 @@ import { SIDEWAYS, useBoardView, useUprightAgain } from './boardView.ts'
 import { BotIcon, BotFiller, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, colorVars, fillOf, lineOf } from './colors.ts'
+import { Gifts, GiveTime } from './GiveTime.tsx'
 import { storeGame } from './analysisStore.ts'
 import { BOARD_LABEL, CHECKERS_LABEL, MODE_LINE, placeOf, signedChange, trailOf } from './layout.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
@@ -29,7 +30,7 @@ import { type Line, Roster } from './Roster.tsx'
 import { Rules } from './Rules.tsx'
 import { SpawnPicker, SpawnShop } from './Spawn.tsx'
 import { useTheme } from './theme.ts'
-import { clockLong, waitText } from './time.ts'
+import { amount, clockLong, waitText } from './time.ts'
 import { useNow } from './useNow.ts'
 import { ASPECT, DEFAULT_CAM } from './view3d.ts'
 
@@ -411,6 +412,9 @@ function stateOf(room: RoomView, game: GameState | null, snap: Snapshot | null, 
     else if (toMove && !game.clock) status = 'To move'
     else if (now && !game.result && game.agreed[color]) status = 'Offers to end'
     if (now && game.result?.winners.includes(color)) status = 'Winner'
+    // Beside the clock that has just gone up.
+    const given = now ? givenTo(game, color) : 0
+    if (given && !status) status = `+${amount(given)}`
   }
   return { out, toMove, status }
 }
@@ -688,7 +692,8 @@ function GamePanel({ room, game, seat, sets, at, onGo, roster, shop }: {
   room: RoomView; game: GameState; seat: Color | null; sets: PiecesId[]; at: number; onGo: (ply: number) => void
   roster: React.ReactNode; shop: React.ReactNode
 }) {
-  const [confirm, setConfirm] = useState(false)
+  /** What's open under the button that offers to end the game. */
+  const [open, setOpen] = useState<'resign' | 'give' | null>(null)
   const premove = useRoom(s => s.premove)
   const premoved = premove && game.board[premove.from]
   const turnSeat = room.seats[game.turn]
@@ -725,6 +730,7 @@ function GamePanel({ room, game, seat, sets, at, onGo, roster, shop }: {
         {detail && <p>{detail}</p>}
         {limit !== null && !game.result && <p>Round {roundOf(game)} of {limit}{roundOf(game) === limit && ', the last one'}</p>}
         {standing && <p className="standing">{standing}</p>}
+        <Gifts room={room} game={game} seat={seat} />
         {premove && premoved && seat !== null && (
           <p className="premove-note">
             <PieceIcon t={premoved.t} set={sets[seat]} fill={fillOf(mode, seat)} line={lineOf(mode, seat)} size={20} />
@@ -781,14 +787,20 @@ function GamePanel({ room, game, seat, sets, at, onGo, roster, shop }: {
             {game.agreed[seat] ? 'Withdraw offer to end' : scored(mode) ? 'Offer to end the game' : 'Offer a draw'}
           </button>
           {agreed > 0 && <p className="muted">{agreed} of {stillIn} agree to end. A move cancels the offers.</p>}
-          {confirm ? (
+          {open === 'resign' ? (
             <div className="row">
-              <button className="danger" onClick={() => { send({ t: 'resign' }); setConfirm(false) }}>Yes, resign</button>
-              <button className="link" onClick={() => setConfirm(false)}>Cancel</button>
+              <button className="danger" onClick={() => { send({ t: 'resign' }); setOpen(null) }}>Yes, resign</button>
+              <button className="link" onClick={() => setOpen(null)}>Cancel</button>
             </div>
           ) : (
-            <button className="link" onClick={() => setConfirm(true)}>Resign…</button>
+            <div className="row more">
+              {game.clock && (
+                <button className="link" aria-expanded={open === 'give'} onClick={() => setOpen(open === 'give' ? null : 'give')}>Give time…</button>
+              )}
+              <button className="link" onClick={() => setOpen('resign')}>Resign…</button>
+            </div>
           )}
+          {open === 'give' && <GiveTime room={room} game={game} seat={seat} />}
         </div>
       )}
 

@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   type Color, type GameState, type Mode, type PieceType,
   ALL_SQUARES, COLORS, PROMOTION_RANK, SQUARES,
-  affordable, agreeEnd, applyMove, canClaimEnd, claimEnd, flag, flagAt, fromLocal, inCheck, isMating, kingSquare, legalMoves, legalMovesFrom, newGame,
-  parseSquare, playersInCheck, premoveTargets, removePlayer, replay, resign, spawnPiece, spawnSquares, squareName, startBoard, timeLeft, toLocal,
+  affordable, agreeEnd, applyMove, canClaimEnd, canGive, claimEnd, flag, flagAt, fromLocal, giftSize, giveTime, givenTo, inCheck, isMating, kingSquare,
+  legalMoves, legalMovesFrom, newCheckers, newGame, newGifts, parseSquare, playersInCheck, premoveTargets, receivers, removePlayer, replay, resign,
+  spawnPiece, spawnSquares, squareName, startBoard, timeLeft, toLocal,
 } from './index.ts'
 
 const at = (name: string) => {
@@ -412,6 +413,87 @@ describe('clocks', () => {
     expect(g.result).not.toBeNull()
     expect(g.time[2]).toBe(51_000)
     expect(flagAt(g)).toBeNull()
+  })
+})
+
+describe('giving an opponent time', () => {
+  const clock = { base: 60_000, inc: 2_000 } // 5 s at a go
+  const at = (g: GameState, from: string, to: string, t: number) =>
+    applyMove(g, g.turn, { from: parseSquare(from, g.mode)!, to: parseSquare(to, g.mode)! }, t)
+
+  it('is done a tenth of the starting time at a go, down to a round figure', () => {
+    const min = 60_000
+    const size = (base: number) => giftSize({ base, inc: 0 }) / 1000
+    expect([min, 2 * min, 3 * min, 5 * min, 10 * min, 15 * min, 30 * min, 60 * min, 180 * min].map(size)).toEqual([5, 10, 15, 30, 60, 60, 120, 300, 900])
+    expect([5_000, 19_999, 20_000].map(size)).toEqual([1, 1, 2]) // never less than a second
+  })
+
+  it('moves it from one clock to the other, and the turn goes on as it was', () => {
+    for (const g0 of [newGame('duel', clock, 1_000), newCheckers('duel', clock, 1_000)]) {
+      const g = giveTime(g0, 0, 1, 21_000) // White gives some on their own turn, 20 s into it
+      expect(g.time).toEqual([55_000, 65_000])
+      expect(timeLeft(g, 0, 21_000)).toBe(35_000)
+      expect(flagAt(g)).toBe(56_000)
+      const { gifts, ...rest } = g
+      expect(gifts).toHaveLength(1)
+      expect(rest).toEqual({ ...g0, time: [55_000, 65_000] })
+      expect(g0.time).toEqual([60_000, 60_000])
+      const back = giveTime(g, 1, 0, 22_000) // Black gives it back while White is thinking
+      expect(back.time).toEqual([60_000, 60_000])
+      expect(flagAt(back)).toBe(61_000)
+    }
+  })
+
+  it('leaves the giver at least as much as they give', () => {
+    const g = newGame('duel', clock, 0)
+    expect(giveTime(g, 0, 1, 50_000).time).toEqual([55_000, 65_000])
+    expect(canGive(g, 0, 50_000)).toBe(true)
+    expect(canGive(g, 0, 50_001)).toBe(false)
+    expect(() => giveTime(g, 0, 1, 50_001)).toThrow(/too little time/)
+    expect(canGive(g, 1, 50_001)).toBe(true) // Black's clock isn't running
+  })
+
+  it('can save a player about to run out, but not one who just has', () => {
+    const g = newGame('duel', clock, 0)
+    expect(flagAt(giveTime(g, 1, 0, 59_999))).toBe(65_000)
+    expect(() => giveTime(g, 1, 0, 60_000)).toThrow(/out of this game/)
+  })
+
+  it('is for opponents who are still in', () => {
+    const teams = newGame('teams', clock, 0)
+    expect(receivers(teams, 0)).toEqual([1, 3])
+    expect(() => giveTime(teams, 0, 2, 1_000)).toThrow(/to an opponent/)
+    expect(receivers(newGame('fives', clock, 0), 1)).toEqual([0, 2, 4, 6, 8])
+
+    const ffa = resign(newGame('ffa', clock, 0), 1, 1_000)
+    expect(receivers(ffa, 0)).toEqual([2, 3])
+    expect(() => giveTime(ffa, 0, 0, 1_000)).toThrow(/to an opponent/)
+    expect(() => giveTime(ffa, 0, 1, 1_000)).toThrow('They are out of this game.')
+    expect(receivers(ffa, 1)).toEqual([])
+    expect(() => giveTime(ffa, 1, 0, 1_000)).toThrow('You are out of this game.')
+
+    const over = resign(newGame('duel', clock, 0), 0, 1_000)
+    expect(receivers(over, 1)).toEqual([])
+    expect(() => giveTime(over, 1, 0, 1_000)).toThrow(/is over/)
+    expect(receivers(newGame('duel'), 0)).toEqual([])
+    expect(() => giveTime(newGame('duel'), 0, 1, 1_000)).toThrow(/no clock/)
+  })
+
+  it('is news until whoever got it has moved', () => {
+    let g = giveTime(newGame('ffa', clock, 0), 2, 0, 1_000)
+    g = giveTime(g, 2, 1, 1_000)
+    g = giveTime(g, 2, 0, 2_000) // Red gets some twice before moving: 10 s in all
+    g = giveTime(g, 3, 0, 2_000)
+    expect(newGifts(g)).toEqual([{ from: 2, to: 1, ms: 5_000, ply: 0 }, { from: 2, to: 0, ms: 10_000, ply: 0 }, { from: 3, to: 0, ms: 5_000, ply: 0 }])
+    expect([0, 1, 2, 3].map(c => givenTo(g, c as Color))).toEqual([15_000, 5_000, 0, 0])
+
+    g = at(g, 'e2', 'e4', 3_000) // Red moves: what Blue got is still news
+    expect(newGifts(g)).toEqual([{ from: 2, to: 1, ms: 5_000, ply: 0 }])
+    g = giveTime(g, 2, 0, 3_000) // what Red gets now is a new gift, and the old ones are forgotten
+    expect(g.gifts).toEqual([{ from: 2, to: 1, ms: 5_000, ply: 0 }, { from: 2, to: 0, ms: 5_000, ply: 1 }])
+    g = at(g, 'b5', 'd5', 4_000)
+    expect(newGifts(g)).toEqual([{ from: 2, to: 0, ms: 5_000, ply: 1 }])
+    expect(newGifts(resign(g, 0, 5_000))).toEqual([]) // Red has no more use for it
   })
 })
 
