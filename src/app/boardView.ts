@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 
 export type BoardView = '3d' | 'flat'
 const VIEW_KEY = 'crossboard:view4d'
@@ -34,3 +34,19 @@ export const useTall = (): boolean => useSyncExternalStore(f => {
   query.addEventListener('change', f)
   return () => query.removeEventListener('change', f)
 }, () => matchMedia(TALL).matches, () => false)
+
+/** A phone held sideways: the 1v1 board takes the whole height, and the rest of the page scrolls beside it. sideways.css goes by the same rule. */
+export const SIDEWAYS = '(orientation: landscape) and (min-width: 540px) and (max-height: 499px)'
+
+/** Held sideways, a phone keeps the 1v1 board in sight wherever the page is scrolled to. Turned upright again, the page goes back up to the board. */
+export function useUprightAgain(on: boolean) {
+  useEffect(() => {
+    if (!on) return
+    const query = matchMedia(SIDEWAYS)
+    const turned = () => {
+      if (!query.matches) scrollTo(0, 0)
+    }
+    query.addEventListener('change', turned)
+    return () => query.removeEventListener('change', turned)
+  }, [on])
+}

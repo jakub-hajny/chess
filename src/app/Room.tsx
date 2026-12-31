@@ -12,7 +12,7 @@ import { useAccount } from './account.ts'
 import { AlertCard } from './AlertCard.tsx'
 import { watchRoom } from './attention.ts'
 import { BoardOf, ViewBar } from './Board3D.tsx'
-import { useBoardView } from './boardView.ts'
+import { SIDEWAYS, useBoardView, useUprightAgain } from './boardView.ts'
 import { BotIcon, BotFiller, BotPicker } from './BotPicker.tsx'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, colorVars, fillOf, lineOf } from './colors.ts'
@@ -58,18 +58,20 @@ export function Room({ code }: { code: string }) {
   const nameInput = useRef<HTMLInputElement>(null)
   const game = room?.phase === 'playing' ? room.game : null
 
-  // On a phone the lobby's settings and the rematch button are below the board: when a game starts, back up to the board.
+  // On a phone the lobby's settings and the rematch button are further down the page: when a game starts, back up to the top.
   const phase = room?.phase
   const round = room?.round
   useEffect(() => {
-    if (phase === 'playing' && matchMedia('(max-width: 899px)').matches) scrollTo({ top: 0, behavior: 'smooth' })
+    if (phase === 'playing' && matchMedia(`(max-width: 899px), ${SIDEWAYS}`).matches) scrollTo({ top: 0, behavior: 'smooth' })
   }, [phase, round])
-  // When a game ends, the panel beside the board goes back up to where it says how.
+  // When a game ends, what's beside the board goes back up to where it says how. That's the panel, or in 1v1 on a phone held sideways the page.
   const panel = useRef<HTMLElement>(null)
-  const over = !!game?.result
+  const over = game?.result ? game.mode : null
   useEffect(() => {
     if (over) panel.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    if (over === 'duel' && matchMedia(SIDEWAYS).matches) scrollTo({ top: 0, behavior: 'smooth' })
   }, [over, round])
+  useUprightAgain(game?.mode === 'duel')
 
   // A promotion or spawn pick only holds for the position it was made in: any new move clears it.
   // A selected piece stays selected until you move, so you can pick one while others play.
@@ -305,7 +307,7 @@ export function Room({ code }: { code: string }) {
   const names = ten ? G.colors.map(c => (c === seat ? 'You' : canSit(c) && !room.seats[c] ? 'Sit here' : who(room, c))) : undefined
 
   return (
-    <main className="room">
+    <main className={`room ${G.kind}`}>
       <header className="bar">
         <a href="/" className="brand">Crossboard</a>
         <span className="code" title="Game code">{room.code}</span>
@@ -314,7 +316,7 @@ export function Room({ code }: { code: string }) {
       </header>
 
       <div className={`table${ten ? ' wide' : ''}`}>
-        <div className={`board-col ${G.kind}${d3 ? ' d3' : ''}${game ? ' with-nav' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
+        <div className={`board-col ${G.kind}${d3 ? ' d3' : ''}${game ? ' with-nav' : ''}${live ? ' live' : ''}`} style={{ '--ar': ASPECT } as React.CSSProperties}>
         {plates.filter(p => p.top).map(p => p.el)}
         <div className={`board-wrap ${G.kind}${d3 ? ' d3' : ''}${past ? ' past' : ''}`}>
           <BoardOf
@@ -551,7 +553,7 @@ function Lobby({ room, seat, name, nameInput, roster }: {
         {seat === null && room.rated && !me && <p className="muted">This game is rated: sign in to take a seat.</p>}
         {seat === null
           ? <p className="muted">
-              {twoPlayer(room.mode) ? 'Pick a side, above or below the board. White moves first.'
+              {twoPlayer(room.mode) ? <>Pick a side<span className="where">, above or below the board</span>. White moves first.</>
                 : forTen(room.mode) ? 'Press an army on the board to take its seat, or pick one in the list.' : 'Pick a free seat in a corner of the board.'}
             </p>
           : <p className="muted">You’re {colorName(room.mode, seat)}. <button className="link" onClick={() => send({ t: 'stand' })}>Leave seat</button></p>}

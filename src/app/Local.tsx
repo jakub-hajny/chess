@@ -8,6 +8,7 @@ import {
 import { DEFAULT_CLOCK, NAME_MAX } from '../protocol.ts'
 import { storeGame } from './analysisStore.ts'
 import { Board } from './Board.tsx'
+import { SIDEWAYS, useUprightAgain } from './boardView.ts'
 import { ClockFace, ClockPicker } from './Clocks.tsx'
 import { OUT_SHORT, accentOf, fillOf, lineOf } from './colors.ts'
 import { HistoryNav, MoveTable } from './History.tsx'
@@ -148,6 +149,12 @@ function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt:
     return () => clearInterval(id)
   }, [timed, live, paused, setSt])
 
+  // On a phone held sideways, what's beside the board goes back up at the end to where it says how the game went.
+  useEffect(() => {
+    if (!live && matchMedia(SIDEWAYS).matches) scrollTo({ top: 0, behavior: 'smooth' })
+  }, [live])
+  useUprightAgain(true)
+
   const pause = () => setSt(s => ({ ...s, pausedAt: Date.now() }))
   // Carrying on moves the turn's start on by the pause, so no time is lost.
   const resume = () => setSt(s => (s.game && s.pausedAt !== null
@@ -229,14 +236,14 @@ function LocalGame({ st, setSt }: { st: LocalState & { game: GameState }; setSt:
   const other = (1 - viewer) as Color
 
   return (
-    <main className="room local">
+    <main className="room local square">
       <Header>
         {timed && live && (
           <button className="secondary small" onClick={paused ? resume : pause}>{paused ? 'Carry on' : 'Pause'}</button>
         )}
       </Header>
       <div className="table">
-        <div className="board-col square with-nav">
+        <div className={`board-col square with-nav${live ? ' live' : ''}`}>
           {strip(other)}
           <div className={`board-wrap square${past ? ' past' : ''}${paused ? ' paused' : ''}`}>
             <Board

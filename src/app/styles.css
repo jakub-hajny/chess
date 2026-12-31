@@ -194,7 +194,7 @@ button, a, [role='radio'] { touch-action: manipulation; }
 .table { max-width: 1240px; margin: 0 auto; padding: 0 16px 32px; display: grid; gap: 20px; }
 .board-col { --side: min(100%, calc(100dvh - 72px)); display: grid; gap: 8px; justify-items: center; align-content: start; }
 .board-col.with-nav { --side: min(100%, calc(100dvh - 72px - 56px)); }
-/* 1v1: a name strip above and below the board. */
+/* 1v1: a name strip above and below the board. On a phone held sideways they go beside it: see sideways.css. */
 .board-col.square { --side: min(100%, calc(100dvh - 72px - 116px)); }
 .board-col.square.with-nav { --side: min(100%, calc(100dvh - 72px - 56px - 116px)); }
 /* 4D: name strips, and the 3D or flat switch under the board. In 3D the board is wider than tall. */

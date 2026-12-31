@@ -13,7 +13,7 @@ import { useAccount } from './account.ts'
 import { type StoredGame, loadGame, storeLooks } from './analysisStore.ts'
 import { AccountButton } from './Account.tsx'
 import { BoardOf, ViewBar } from './Board3D.tsx'
-import { useBoardView } from './boardView.ts'
+import { useBoardView, useUprightAgain } from './boardView.ts'
 import { OUT_SHORT, accentOf, colorVars, fillOf, lineOf } from './colors.ts'
 import { EvalGraph } from './EvalGraph.tsx'
 import { HistoryNav, MoveLabel, MoveTable } from './History.tsx'
@@ -161,6 +161,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   const [look3, setLook3] = useBoardView()
   const [cam, setCam] = useState(DEFAULT_CAM)
   const d3 = mode === 'hyper' && look3 === '3d'
+  useUprightAgain(mode === 'duel')
 
   // The engine's look at a tried position, asked for ahead of the rest of the game.
   const [tipLook, setTipLook] = useState<{ g: GameState; look: Look } | null>(null)
@@ -323,7 +324,7 @@ export function AnalysisView({ stored, intro, title = 'Game analysis' }: { store
   )
 
   return (
-    <main className="room analysis">
+    <main className={`room analysis ${G.kind}`}>
       <header className="bar">
         <a href="/" className="brand" onClick={e => { e.preventDefault(); navigate('/') }}>Crossboard</a>
         <span className="muted">{title}</span>

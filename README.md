@@ -20,6 +20,8 @@ Games can be timed, with presets from bullet (1 minute a side) to classical, or 
 
 Any free seat can take a bot, at easy, medium or hard. When a game ends, "Analyse this game" opens it at `/analysis`: an engine looks at every position, marks weak moves ?!, ? or ??, draws its best move as an arrow, and lets you try other moves. "Rematch" starts another game with the same settings as soon as everyone has pressed it, with sides swapped, or with more than two players everyone one seat further round. The room keeps a running score ("Ana 3 – 2 Ben") for as long as the same players stay at the board.
 
+In 1v1, a phone held sideways shows the board at the full height of the screen, with the names, the clocks and the rest of the page beside it (`src/app/sideways.css`).
+
 A sound and the browser tab's title say when it's your move, and a notification can tell you while the page is closed. So a game with no clock can go on for days, with the players never there at the same time. The home page lists the games you have on the go, the ones waiting for you first.
 
 For people playing in the same room there are two more pages, which need no game server and keep their state in the browser:

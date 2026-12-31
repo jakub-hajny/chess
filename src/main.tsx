@@ -6,6 +6,7 @@ import './app/fonts.css'
 import './app/styles.css'
 import './app/boards.css'
 import './app/levels.css'
+import './app/sideways.css'
 
 wear(keptTheme())
 
